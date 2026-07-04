@@ -3368,18 +3368,12 @@ OBSERVER_VIEWS = ["Pending", "All Entries"]
 
 def _render_admin_approvals(service: AttendanceService, auth: dict[str, Any]) -> None:
     st.subheader("Admin Decisions")
-    filter_col1, filter_col2, filter_col3 = st.columns(3)
+    filter_col1, filter_col2 = st.columns(2)
     month = filter_col1.selectbox(
         "Month",
         options=_month_options(service),
         format_func=_month_label,
         key="admin_entries_month",
-    )
-    status = filter_col2.selectbox(
-        "Current status",
-        options=["all", "pending", "accepted", "rejected"],
-        format_func=_status_title,
-        key="admin_entries_status",
     )
     outsource_users = service.list_users(role="outsource")
     outsource_options = {"All": None}
@@ -3387,28 +3381,58 @@ def _render_admin_approvals(service: AttendanceService, auth: dict[str, Any]) ->
         outsource_options.update(
             {row["name"]: int(row["id"]) for _, row in outsource_users.iterrows()}
         )
-    outsource_name = filter_col3.selectbox(
+    outsource_name = filter_col2.selectbox(
         "Outsource user",
         options=list(outsource_options.keys()),
         key="admin_entries_user",
     )
-    entries = service.list_entries(
-        month=month,
-        status_filter=status,
-        outsource_user_id=outsource_options[outsource_name],
-    )
-    pending_entries = entries if status == "pending" else service.list_entries(
+    
+    # Fetch pending and accepted/rejected entries separately
+    pending_entries = service.list_entries(
         month=month,
         status_filter="pending",
         outsource_user_id=outsource_options[outsource_name],
     )
-    if not entries.empty:
-        ip_values = entries["ip_address"] if "ip_address" in entries.columns else pd.Series([""] * len(entries))
+    
+    # Fetch accepted entries
+    accepted_entries = service.list_entries(
+        month=month,
+        status_filter="accepted",
+        outsource_user_id=outsource_options[outsource_name],
+    )
+    
+    # Fetch rejected entries
+    rejected_entries = service.list_entries(
+        month=month,
+        status_filter="rejected",
+        outsource_user_id=outsource_options[outsource_name],
+    )
+    
+    # Combine accepted and rejected entries
+    if not accepted_entries.empty and not rejected_entries.empty:
+        decided_entries = pd.concat([accepted_entries, rejected_entries], ignore_index=True)
+        # Sort by login_date and login_time_ist descending
+        decided_entries = decided_entries.sort_values(
+            by=["login_date", "login_time_ist", "id"],
+            ascending=[False, False, False],
+        )
+    elif not accepted_entries.empty:
+        decided_entries = accepted_entries
+    elif not rejected_entries.empty:
+        decided_entries = rejected_entries
+    else:
+        decided_entries = pd.DataFrame()
+    
+    # Display pending entries block
+    st.markdown("### Pending Entries")
+    if not pending_entries.empty:
+        ip_values = pending_entries["ip_address"] if "ip_address" in pending_entries.columns else pd.Series([""] * len(pending_entries))
         ip_captured = ip_values.fillna("").astype(str).str.strip().astype(bool).sum()
         st.caption(
-            f"IP captured for {ip_captured} of {len(entries)} visible entries. "
+            f"IP captured for {ip_captured} of {len(pending_entries)} pending entries. "
             "Old entries may show Not captured."
         )
+    
     _render_bulk_pending_action(
         service=service,
         pending_entries=pending_entries,
@@ -3416,11 +3440,12 @@ def _render_admin_approvals(service: AttendanceService, auth: dict[str, Any]) ->
         actor_name=auth["name"],
         month=month,
         outsource_user_id=outsource_options[outsource_name],
-        key_prefix="admin_decision",
+        key_prefix="admin_decision_pending",
     )
+    
     st.dataframe(
-        _display_entries(entries, include_ip=True)
-        if not entries.empty
+        _display_entries(pending_entries, include_ip=True)
+        if not pending_entries.empty
         else _empty_entries_display(include_ip=True),
         use_container_width=True,
         hide_index=True,
@@ -3428,13 +3453,43 @@ def _render_admin_approvals(service: AttendanceService, auth: dict[str, Any]) ->
 
     st.markdown("---")
     st.caption(f"Decision by: {auth['name']}")
-    st.caption("Use Current status = All to override accepted or rejected entries anytime.")
     _render_decision_form(
         service=service,
-        entries=entries,
+        entries=pending_entries,
         actor_role="admin",
         actor_name=auth["name"],
-        key_prefix="admin_decision",
+        key_prefix="admin_decision_pending",
+        show_ip=True,
+    )
+    
+    # Display accepted/rejected entries block
+    st.markdown("---")
+    st.markdown("### Accepted / Rejected Entries")
+    if not decided_entries.empty:
+        ip_values = decided_entries["ip_address"] if "ip_address" in decided_entries.columns else pd.Series([""] * len(decided_entries))
+        ip_captured = ip_values.fillna("").astype(str).str.strip().astype(bool).sum()
+        st.caption(
+            f"IP captured for {ip_captured} of {len(decided_entries)} decided entries. "
+            "Old entries may show Not captured."
+        )
+    
+    st.dataframe(
+        _display_entries(decided_entries, include_ip=True)
+        if not decided_entries.empty
+        else _empty_entries_display(include_ip=True),
+        use_container_width=True,
+        hide_index=True,
+    )
+    
+    st.markdown("---")
+    st.caption(f"Decision by: {auth['name']}")
+    st.caption("Select an entry below to override accepted or rejected decisions anytime.")
+    _render_decision_form(
+        service=service,
+        entries=decided_entries,
+        actor_role="admin",
+        actor_name=auth["name"],
+        key_prefix="admin_decision_decided",
         show_ip=True,
     )
 
