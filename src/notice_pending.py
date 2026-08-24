@@ -249,9 +249,24 @@ def _render_employee_dashboard(service: AttendanceService, auth: dict[str, Any])
     )
     with submit_tab:
         st.subheader("Pending Acknowledgement")
+        ack_input_key = f"notice_pending_ack_input_{employee_id}"
+        remarks_input_key = f"notice_pending_remarks_input_{employee_id}"
+        helpline_input_key = f"notice_pending_helpline_input_{employee_id}"
+        clear_entry_key = f"notice_pending_clear_entry_{employee_id}"
+        success_message_key = f"notice_pending_success_message_{employee_id}"
+        session_count_key = f"notice_pending_session_count_{employee_id}"
+
+        if st.session_state.pop(clear_entry_key, False):
+            st.session_state[ack_input_key] = ""
+            st.session_state[remarks_input_key] = ""
+        success_message = st.session_state.pop(success_message_key, "")
+        if success_message:
+            st.success(success_message)
+
         st.caption(
             "Submit every pending ACK separately. The ACK number must contain exactly 14 digits; "
-            "remarks are required."
+            "remarks are required. Your selected Helpline stays in place while the ACK number "
+            "and remarks clear after every successful submission."
         )
         with st.form("notice_employee_pending_submission"):
             form_col1, form_col2 = st.columns(2)
@@ -261,6 +276,7 @@ def _render_employee_dashboard(service: AttendanceService, auth: dict[str, Any])
                     max_chars=14,
                     placeholder="Enter exactly 14 digits",
                     help="Numbers only. Example: 12345678901234",
+                    key=ack_input_key,
                 )
             with form_col2:
                 helpline = st.selectbox(
@@ -269,13 +285,15 @@ def _render_employee_dashboard(service: AttendanceService, auth: dict[str, Any])
                     index=None,
                     placeholder="Select Helpline 1 to 16",
                     format_func=str.title,
+                    key=helpline_input_key,
                 )
             remarks = st.text_area(
                 "Remarks *",
                 placeholder="Describe why this ACK is pending.",
+                key=remarks_input_key,
             )
             submitted = st.form_submit_button(
-                "Submit Pending Acknowledgement",
+                "Submit ACK & Add Next",
                 type="primary",
                 use_container_width=True,
             )
@@ -287,10 +305,21 @@ def _render_employee_dashboard(service: AttendanceService, auth: dict[str, Any])
                         remarks=remarks,
                         pc_name=helpline,
                     )
-                    st.success(f"Pending acknowledgement submitted. Report ID: {report_id}")
+                    submitted_count = int(st.session_state.get(session_count_key, 0)) + 1
+                    st.session_state[session_count_key] = submitted_count
+                    st.session_state[clear_entry_key] = True
+                    st.session_state[success_message_key] = (
+                        f"ACK {str(acknowledgement_number).strip()} saved under "
+                        f"{str(helpline).title()} (Report #{report_id}). "
+                        "Enter the next ACK below; the Helpline is still selected."
+                    )
                     st.rerun()
                 except ValueError as exc:
                     st.error(str(exc))
+
+        submitted_this_session = int(st.session_state.get(session_count_key, 0))
+        if submitted_this_session:
+            st.caption(f"Submitted in this session: {submitted_this_session} ACK(s)")
 
         st.markdown("#### My Date-wise Submissions")
         reports = service.list_pending_notice_submissions(

@@ -78,6 +78,7 @@ the SQLite fallback.
 ## Notice Pending Workflow
 
 - Notice employees submit each pending item using its unique, exactly 14-digit ACK number, a Helpline selection from 1 to 16, and required remarks. Multiple ACKs can be submitted in the same date and shift.
+- For repeat entry, the selected Helpline remains fixed after submission while the ACK number and remarks clear automatically for the next item.
 - Observers and admins see date-wise submissions and Helpline numbers, then select only Notice employees for fair automatic assignment.
 - Each employee receives an equal base amount. Remainder items go first to selected employees with the lowest lifetime handled total (Completed + Closed).
 - Employees update each assigned item to Completed, Pending As Is, or Closed. Remarks are required for Pending As Is and Closed.

@@ -1457,7 +1457,7 @@ class AttendanceService:
                 user_id=int(user["id"]),
                 details=(
                     f"Pending ACK {clean_acknowledgement_number}, report #{submission_id}, "
-                    f"shift {shift_code}, Helpline {clean_pc}. Remarks: {clean_remarks}"
+                    f"shift {shift_code}, {clean_pc}. Remarks: {clean_remarks}"
                 ),
             )
             return submission_id
@@ -3593,7 +3593,7 @@ class MongoAttendanceService(AttendanceService):
             user_id=int(user["id"]),
             details=(
                 f"Pending ACK {clean_acknowledgement_number}, report #{submission_id}, "
-                f"shift {shift_code}, Helpline {clean_pc}. Remarks: {clean_remarks}"
+                f"shift {shift_code}, {clean_pc}. Remarks: {clean_remarks}"
             ),
         )
         return submission_id
