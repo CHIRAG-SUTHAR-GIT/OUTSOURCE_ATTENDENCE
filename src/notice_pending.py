@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, datetime
 from html import escape
 from typing import Any
 
@@ -674,7 +674,7 @@ def _render_notice_theme() -> None:
         .notice-submission-head,
         .notice-submission-row {
             display: grid;
-            grid-template-columns: 140px 170px minmax(280px, 1fr);
+            grid-template-columns: 140px 170px minmax(280px, 1fr) 105px;
             gap: 0.8rem;
             align-items: center;
         }
@@ -703,6 +703,30 @@ def _render_notice_theme() -> None:
             color: #858c85 !important;
             font-size: 0.65rem;
             font-weight: 400;
+        }
+        html body .stApp [data-testid="stExpander"] {
+            overflow: hidden;
+            margin-bottom: 0.4rem;
+            border: 1px solid #dfe1dc !important;
+            border-radius: 6px !important;
+            background: #ffffff !important;
+        }
+        html body .stApp [data-testid="stExpander"] details summary {
+            min-height: 43px;
+            padding: 0.1rem 0.25rem !important;
+            background: #ffffff;
+        }
+        html body .stApp [data-testid="stExpander"] details summary:hover {
+            background: #f5f7f4;
+        }
+        html body .stApp [data-testid="stExpander"] details summary p {
+            color: #292e2a !important;
+            font-family: "Segoe UI Variable Text", "Segoe UI", Arial, sans-serif !important;
+            font-size: 0.8rem !important;
+            font-weight: 600 !important;
+        }
+        html body .stApp [data-testid="stExpander"] [data-testid="stExpanderDetails"] {
+            padding: 0 0.7rem 0.65rem !important;
         }
         .notice-ledger-head,
         .notice-ledger-row {
@@ -799,6 +823,32 @@ def _notice_date_label(value: Any) -> str:
         return raw_value
 
 
+def _notice_held_duration(started_at: Any, ended_at: Any | None = None) -> str:
+    """Return a compact duration for an ACK assignment history row."""
+    try:
+        started = datetime.fromisoformat(str(started_at).strip().replace("Z", "+00:00"))
+        ended = (
+            datetime.fromisoformat(str(ended_at).strip().replace("Z", "+00:00"))
+            if ended_at
+            else now_ist()
+        )
+        if started.tzinfo is None and ended.tzinfo is not None:
+            ended = ended.replace(tzinfo=None)
+        elif started.tzinfo is not None and ended.tzinfo is None:
+            ended = ended.replace(tzinfo=started.tzinfo)
+        total_minutes = max(int((ended - started).total_seconds() // 60), 0)
+    except (TypeError, ValueError):
+        return ""
+
+    days, remaining_minutes = divmod(total_minutes, 24 * 60)
+    hours, minutes = divmod(remaining_minutes, 60)
+    if days:
+        return f"{days}d {hours}h"
+    if hours:
+        return f"{hours}h {minutes}m"
+    return f"{max(minutes, 1)}m"
+
+
 def _status_badge_html(status: str) -> str:
     clean_status = _display_text(status, "submitted").lower()
     label = STATUS_LABELS.get(clean_status, clean_status.replace("_", " ").title())
@@ -882,6 +932,17 @@ def _render_ack_cards(
         assigned_by = _display_text(row.get("assigned_by"), "")
         if assigned_by:
             secondary_context.append(f"By {assigned_by}")
+        if _display_text(assignee, "") and row.get("created_at"):
+            held_until = row.get("returned_to_queue_at") or row.get("status_updated_at")
+            held_duration = _notice_held_duration(
+                row.get("created_at"),
+                None if status == "assigned" else held_until,
+            )
+            if held_duration:
+                secondary_context.append(f"Held {held_duration}")
+        returned_by = _display_text(row.get("returned_to_queue_by"), "")
+        if returned_by:
+            secondary_context.append(f"Returned by {returned_by}")
 
         update_html = ""
         if employee_remarks:
@@ -922,74 +983,92 @@ def _render_ack_cards(
         st.caption(f"Showing the first {len(visible)} ACKs. {remaining} more match this view.")
 
 
-def _render_grouped_submissions(reports: pd.DataFrame) -> None:
-    if reports.empty:
-        _render_empty_state("No Notice employee submitted an ACK on this date.")
+def _render_pending_employee_list(items: pd.DataFrame) -> None:
+    """Show one collapsed row per submitter and expand only their open ACKs."""
+    if items.empty:
+        _render_empty_state("No pending ACK remains for this date and filter.")
         return
 
-    sorted_reports = reports.sort_values(
-        by=["outsource_name", "created_at", "id"],
+    sorted_items = items.sort_values(
+        by=["submitted_by_name", "created_at", "item_id"],
         ascending=[True, False, False],
-        key=lambda values: values.str.casefold() if values.name == "outsource_name" else values,
+        key=(
+            lambda values: values.str.casefold()
+            if values.name == "submitted_by_name"
+            else values
+        ),
     )
-    sections: list[str] = []
-    for (_, employee_name), employee_reports in sorted_reports.groupby(
-        ["outsource_user_id", "outsource_name"],
+    for (_, employee_name), employee_items in sorted_items.groupby(
+        ["submitted_by_user_id", "submitted_by_name"],
         sort=False,
         dropna=False,
     ):
         clean_name = _display_text(employee_name)
-        initials = "".join(part[0] for part in clean_name.split()[:2]).upper() or "N"
-        dates = [
-            _notice_date_label(value)
-            for value in employee_reports["submission_date"].dropna().astype(str).unique()
-        ]
-        shift_labels: list[str] = []
-        for row in employee_reports.to_dict("records"):
-            shift_code = _display_text(row.get("shift_code"), "")
-            shift_name = _display_text(row.get("shift_name"), "")
-            shift_label = f"{shift_code}{f' · {shift_name}' if shift_name else ''}".strip()
-            if shift_label and shift_label not in shift_labels:
-                shift_labels.append(shift_label)
-
-        submission_rows: list[str] = []
-        for row in employee_reports.to_dict("records"):
-            helpline = _display_text(row.get("pc_name"))
-            shift_code = _display_text(row.get("shift_code"), "-")
-            acknowledgement_number = _display_text(row.get("acknowledgement_number"))
-            remarks = _display_text(row.get("remarks"))
-            submission_rows.append(
-                '<div class="notice-submission-row">'
-                f'<div class="notice-helpline">{escape(helpline)}'
-                f'<small>Shift {escape(shift_code)}</small></div>'
-                f'<div class="notice-ack">{escape(acknowledgement_number)}</div>'
-                f'<div class="notice-remark-main" title="{escape(remarks)}">'
-                f'{escape(remarks)}</div>'
-                '</div>'
-            )
-
-        submitted_count = int(employee_reports["pending_count"].sum())
-        sections.append(
-            '<section class="notice-person-section">'
-            '<div class="notice-person-head">'
-            f'<div class="notice-person-avatar">{escape(initials)}</div>'
-            f'<div class="notice-person-identity"><strong>{escape(clean_name)}</strong>'
-            f'<small>Date · {escape(", ".join(dates) or "-")}</small></div>'
-            f'<div class="notice-person-shift"><small>Shift · '
-            f'{escape(", ".join(shift_labels) or "-")}</small></div>'
-            f'<div class="notice-person-count">{submitted_count} ACKs</div>'
-            '</div>'
-            '<div class="notice-submission-head">'
-            '<div>Helpline</div><div>ACK number</div><div>Remarks</div>'
-            '</div>'
-            + "".join(submission_rows)
-            + '</section>'
+        helplines = sorted(
+            {
+                _display_text(value)
+                for value in employee_items["source_pc_name"].dropna().tolist()
+                if _display_text(value, "")
+            },
+            key=str.casefold,
+        )
+        helpline_label = ", ".join(helplines) if helplines else "No Helpline"
+        pending_count = len(employee_items)
+        expander_label = (
+            f"{clean_name}  ·  {helpline_label}  ·  "
+            f"{pending_count} pending ACK{'s' if pending_count != 1 else ''}"
         )
 
-    st.markdown(
-        '<div class="notice-person-groups">' + "".join(sections) + '</div>',
-        unsafe_allow_html=True,
-    )
+        with st.expander(expander_label, expanded=False):
+            dates = [
+                _notice_date_label(value)
+                for value in employee_items["submission_date"].dropna().astype(str).unique()
+            ]
+            shifts: list[str] = []
+            for row in employee_items.to_dict("records"):
+                shift_code = _display_text(row.get("shift_code"), "")
+                shift_name = _display_text(row.get("shift_name"), "")
+                shift_label = (
+                    f"{shift_code}{f' · {shift_name}' if shift_name else ''}"
+                ).strip()
+                if shift_label and shift_label not in shifts:
+                    shifts.append(shift_label)
+            st.markdown(
+                '<div class="notice-context-line">'
+                f'<span>Date · <strong>{escape(", ".join(dates) or "-")}</strong></span>'
+                f'<span>Shift · <strong>{escape(", ".join(shifts) or "-")}</strong></span>'
+                '<span>Completed and Closed ACKs are excluded</span>'
+                '</div>',
+                unsafe_allow_html=True,
+            )
+
+            rendered_rows: list[str] = []
+            for row in employee_items.to_dict("records"):
+                helpline = _display_text(row.get("source_pc_name"))
+                acknowledgement_number = _display_text(
+                    row.get("source_acknowledgement_number")
+                )
+                remarks = _display_text(row.get("source_remarks"))
+                status = _display_text(row.get("status"), "unassigned").lower()
+                rendered_rows.append(
+                    '<div class="notice-submission-row">'
+                    f'<div class="notice-helpline">{escape(helpline)}</div>'
+                    f'<div class="notice-ack">{escape(acknowledgement_number)}</div>'
+                    f'<div class="notice-remark-main" title="{escape(remarks)}">'
+                    f'{escape(remarks)}</div>'
+                    f'<div>{_status_badge_html(status)}</div>'
+                    '</div>'
+                )
+
+            st.markdown(
+                '<div class="notice-person-groups">'
+                '<div class="notice-submission-head">'
+                '<div>Helpline</div><div>ACK number</div><div>Remarks</div><div>State</div>'
+                '</div>'
+                + "".join(rendered_rows)
+                + '</div>',
+                unsafe_allow_html=True,
+            )
 
 
 def _render_assignment_people_summary(assignments: pd.DataFrame) -> None:
@@ -1444,6 +1523,10 @@ def _render_auto_assignment(
 ) -> None:
     totals = service.get_pending_employee_totals(active=True)
     metrics = service.get_pending_notice_metrics(assignment_date)
+    assigned_now = service.list_pending_notice_assignments(
+        status_filter="assigned",
+        current_only=True,
+    )
     _notice_heading(
         "Shift handover",
         "Distribute the ready queue",
@@ -1453,6 +1536,41 @@ def _render_auto_assignment(
         f"{metrics['ready_to_assign']} ACKs ready: {metrics['new_pending']} new and "
         f"{metrics['carry_forward']} carried forward. Only active Notice employees are listed."
     )
+
+    flash_key = f"notice_{actor_role}_queue_control_flash"
+    flash_message = st.session_state.pop(flash_key, "")
+    if flash_message:
+        st.success(flash_message)
+    assigned_count = len(assigned_now)
+    with st.expander(f"Queue control  ·  {assigned_count} ACK(s) currently assigned"):
+        st.caption(
+            "Return every currently assigned ACK to the ready queue. The previous employee, "
+            "assignment time, return time, and held duration stay in Track Work."
+        )
+        confirm_revert = st.checkbox(
+            "I confirm that all currently assigned ACKs should be returned",
+            key=f"notice_{actor_role}_confirm_bulk_revert",
+            disabled=assigned_count == 0,
+        )
+        revert_all = st.button(
+            f"Return all {assigned_count} assigned ACK(s) to ready queue",
+            use_container_width=True,
+            key=f"notice_{actor_role}_bulk_revert",
+            disabled=assigned_count == 0 or not confirm_revert,
+        )
+        if revert_all:
+            try:
+                result = service.revert_all_assigned_pending_notice(
+                    actor_role=actor_role,
+                    actor_name=auth["name"],
+                )
+                st.session_state[flash_key] = (
+                    f"Returned {result['reverted']} ACK(s) to the ready queue. "
+                    "Their previous assignment history was retained."
+                )
+                st.rerun()
+            except ValueError as exc:
+                st.error(str(exc))
 
     if totals.empty:
         return
@@ -1670,28 +1788,32 @@ def _render_management_dashboard(
     )
 
     if management_view == "Review Submissions":
-        reports = service.list_pending_notice_submissions(submission_date=selected_date)
+        pending_items = service.list_pending_notice_items(
+            status_filter="outstanding",
+            limit=5000,
+        )
+        if not pending_items.empty:
+            pending_items = pending_items[
+                pending_items["submission_date"].astype(str)
+                == selected_date.isoformat()
+            ].copy()
         _notice_heading(
             "Review",
-            "Shift submissions",
-            "Grouped by employee. Date and shift stay visible while ACK numbers and remarks remain side by side.",
+            "Pending submissions by employee",
+            "Completed and Closed ACKs are excluded. Click an employee to open only their pending ACKs.",
         )
-        if reports.empty:
-            _render_empty_state("No ACK was submitted for this date.")
+        if pending_items.empty:
+            _render_empty_state("No pending ACK remains for this handover date.")
         else:
-            employee_names = sorted(
-                reports["outsource_name"].dropna().astype(str).unique(),
-                key=str.casefold,
-            )
             shift_codes = sorted(
-                reports["shift_code"].dropna().astype(str).unique(),
+                pending_items["shift_code"].dropna().astype(str).unique(),
                 key=str.casefold,
             )
-            employee_filter_column, shift_filter_column = st.columns([0.7, 0.3])
-            with employee_filter_column:
-                employee_filter = st.selectbox(
-                    "Employee",
-                    options=["All employees", *employee_names],
+            search_column, shift_filter_column = st.columns([0.7, 0.3])
+            with search_column:
+                employee_search = st.text_input(
+                    "Find employee or Helpline",
+                    placeholder="Type employee name or Helpline",
                     key=f"notice_{actor_role}_submission_employee",
                 )
             with shift_filter_column:
@@ -1700,22 +1822,32 @@ def _render_management_dashboard(
                     options=["All shifts", *shift_codes],
                     key=f"notice_{actor_role}_submission_shift",
                 )
-            visible_reports = reports
-            if employee_filter != "All employees":
-                visible_reports = reports[reports["outsource_name"] == employee_filter]
+            visible_items = pending_items
+            if employee_search:
+                search_value = employee_search.casefold()
+                visible_items = visible_items[
+                    visible_items["submitted_by_name"].fillna("").astype(str).str.casefold().str.contains(
+                        search_value,
+                        regex=False,
+                    )
+                    | visible_items["source_pc_name"].fillna("").astype(str).str.casefold().str.contains(
+                        search_value,
+                        regex=False,
+                    )
+                ]
             if shift_filter != "All shifts":
-                visible_reports = visible_reports[
-                    visible_reports["shift_code"].astype(str) == shift_filter
+                visible_items = visible_items[
+                    visible_items["shift_code"].astype(str) == shift_filter
                 ]
             visible_employee_count = (
-                visible_reports["outsource_user_id"].nunique()
-                if not visible_reports.empty
+                visible_items["submitted_by_user_id"].nunique()
+                if not visible_items.empty
                 else 0
             )
             st.caption(
-                f"{visible_employee_count} employee(s) · {len(visible_reports)} ACK(s)"
+                f"{visible_employee_count} employee(s) · {len(visible_items)} pending ACK(s)"
             )
-            _render_grouped_submissions(visible_reports)
+            _render_pending_employee_list(visible_items)
 
     elif management_view == "Distribute Queue":
         _render_auto_assignment(

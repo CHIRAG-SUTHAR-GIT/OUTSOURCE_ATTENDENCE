@@ -899,6 +899,53 @@ def test_pending_as_is_is_immediately_ready_for_same_day_reassignment(tmp_path):
     assert current["assignee_user_id"].tolist() == [second_notice]
 
 
+def test_outstanding_notice_list_excludes_completed_and_closed(tmp_path):
+    service = AttendanceService(tmp_path / "attendance.sqlite")
+    notice_user = service.add_user(
+        "Pending Review User",
+        "outsource",
+        "9000000153",
+        department="Notice",
+    )
+    _submit_notice_acks(
+        service,
+        notice_user,
+        3,
+        datetime(2026, 8, 24, 20, 0, tzinfo=IST),
+        start=2600,
+        pc_name="HELPLINE 6",
+        remarks="Pending review ACK.",
+    )
+    service.auto_assign_pending_notice(
+        [notice_user],
+        actor_role="observer",
+        actor_name="Notice Observer",
+        assignment_date="2026-08-24",
+    )
+    assignments = service.list_pending_notice_assignments(status_filter="assigned")
+    service.update_pending_notice_assignment(
+        int(assignments.iloc[0]["id"]),
+        "completed",
+        "outsource",
+        "Pending Review User",
+        employee_user_id=notice_user,
+    )
+    service.update_pending_notice_assignment(
+        int(assignments.iloc[1]["id"]),
+        "closed",
+        "outsource",
+        "Pending Review User",
+        remarks="Closed after verification.",
+        employee_user_id=notice_user,
+    )
+
+    outstanding = service.list_pending_notice_items(status_filter="outstanding")
+
+    assert len(outstanding) == 1
+    assert outstanding["status"].tolist() == ["assigned"]
+    assert outstanding["source_pc_name"].tolist() == ["HELPLINE 6"]
+
+
 def test_observer_has_manual_notice_assignment_and_status_rights(tmp_path):
     service = AttendanceService(tmp_path / "attendance.sqlite")
     first_notice = service.add_user(
@@ -950,6 +997,81 @@ def test_observer_has_manual_notice_assignment_and_status_rights(tmp_path):
     )
     handled = service.list_pending_notice_assignments(status_filter="handled")
     assert handled["status"].tolist() == ["closed"]
+
+
+def test_observer_can_return_all_assigned_notice_acks_and_keep_history(tmp_path):
+    service = AttendanceService(tmp_path / "attendance.sqlite")
+    first_notice = service.add_user(
+        "First Queue Employee",
+        "outsource",
+        "9000000171",
+        department="Notice",
+    )
+    second_notice = service.add_user(
+        "Second Queue Employee",
+        "outsource",
+        "9000000172",
+        department="Notice",
+    )
+    _submit_notice_acks(
+        service,
+        first_notice,
+        3,
+        datetime(2026, 8, 24, 20, 0, tzinfo=IST),
+        start=2700,
+        pc_name="HELPLINE 7",
+        remarks="Bulk queue return test.",
+    )
+    service.auto_assign_pending_notice(
+        [first_notice],
+        actor_role="observer",
+        actor_name="Notice Observer",
+        assignment_date="2026-08-24",
+    )
+    original = service.list_pending_notice_assignments(status_filter="assigned")
+    original_ids = set(original["id"].astype(int).tolist())
+
+    result = service.revert_all_assigned_pending_notice(
+        actor_role="observer",
+        actor_name="Notice Observer",
+    )
+
+    assert result["reverted"] == 3
+    assert set(result["assignment_ids"]) == original_ids
+    assert service.list_pending_notice_assignments(status_filter="assigned").empty
+    returned = service.list_pending_notice_assignments(status_filter="pending")
+    assert len(returned) == 3
+    assert set(returned["assignee_user_id"].astype(int).tolist()) == {first_notice}
+    assert returned["returned_to_queue_at"].notna().all()
+    assert returned["returned_to_queue_by"].tolist() == ["Notice Observer"] * 3
+    assert returned["remarks"].str.contains("Returned to ready queue").all()
+    metrics = service.get_pending_notice_metrics("2026-08-24")
+    assert metrics["ready_to_assign"] == 3
+    assert metrics["carry_forward"] == 3
+
+    with pytest.raises(ValueError, match="Only an observer or admin"):
+        service.revert_all_assigned_pending_notice(
+            actor_role="outsource",
+            actor_name="First Queue Employee",
+        )
+
+    service.auto_assign_pending_notice(
+        [second_notice],
+        actor_role="admin",
+        actor_name="Notice Admin",
+        assignment_date="2026-08-24",
+    )
+    current = service.list_pending_notice_assignments(status_filter="assigned")
+    assert len(current) == 3
+    assert set(current["assignee_user_id"].astype(int).tolist()) == {second_notice}
+    history = service.list_pending_notice_assignments(
+        status_filter="all",
+        current_only=False,
+    )
+    prior_history = history[history["id"].astype(int).isin(original_ids)]
+    assert set(prior_history["status"].tolist()) == {"superseded"}
+    assert prior_history["returned_to_queue_at"].notna().all()
+    assert prior_history["returned_to_queue_by"].tolist() == ["Notice Observer"] * 3
 
 
 def test_notice_pending_remainder_goes_to_lowest_historical_totals(tmp_path):

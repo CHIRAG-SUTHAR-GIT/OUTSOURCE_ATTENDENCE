@@ -598,6 +598,8 @@ class AttendanceService:
                     remarks TEXT,
                     status_updated_at TEXT,
                     status_updated_by TEXT,
+                    returned_to_queue_at TEXT,
+                    returned_to_queue_by TEXT,
                     created_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL,
                     FOREIGN KEY(batch_id) REFERENCES pending_notice_batches(id),
@@ -684,6 +686,18 @@ class AttendanceService:
             WHERE acknowledgement_number IS NOT NULL AND acknowledgement_number <> ''
             """
         )
+        assignment_columns = {
+            row["name"]
+            for row in conn.execute("PRAGMA table_info(pending_notice_assignments)").fetchall()
+        }
+        if "returned_to_queue_at" not in assignment_columns:
+            conn.execute(
+                "ALTER TABLE pending_notice_assignments ADD COLUMN returned_to_queue_at TEXT"
+            )
+        if "returned_to_queue_by" not in assignment_columns:
+            conn.execute(
+                "ALTER TABLE pending_notice_assignments ADD COLUMN returned_to_queue_by TEXT"
+            )
 
     def reset_all_data(self) -> None:
         """Remove all attendance data and reset local integer IDs."""
@@ -1825,6 +1839,7 @@ class AttendanceService:
                     a.assignee_user_id, a.assignee_name, a.assignment_date,
                     a.assigned_by_role, a.assigned_by, a.status, a.remarks,
                     a.status_updated_at, a.status_updated_by,
+                    a.returned_to_queue_at, a.returned_to_queue_by,
                     a.created_at, a.updated_at,
                     s.id AS submission_id, s.submission_date, s.shift_code, s.shift_name,
                     s.outsource_user_id AS submitted_by_user_id,
@@ -1844,6 +1859,92 @@ class AttendanceService:
                 params=params,
             )
         return df.reset_index(drop=True)
+
+    def revert_all_assigned_pending_notice(
+        self,
+        actor_role: str,
+        actor_name: str,
+    ) -> dict[str, Any]:
+        """Return every current assigned ACK to the ready queue and retain its history."""
+        actor_role = str(actor_role or "").strip().lower()
+        if actor_role not in {"observer", "admin"}:
+            raise ValueError("Only an observer or admin can return assigned ACKs to the queue.")
+        actor_name = _clean_name(actor_name) or actor_role.title()
+        timestamp = _timestamp()
+        queue_note = f"Returned to ready queue by {actor_name}."
+
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            rows = conn.execute(
+                """
+                SELECT a.id, a.item_id, a.assignee_user_id, a.assignee_name
+                FROM pending_notice_assignments a
+                JOIN pending_notice_items i ON i.id = a.item_id
+                WHERE i.current_assignment_id = a.id
+                  AND i.status = 'assigned'
+                  AND a.status = 'assigned'
+                ORDER BY a.id
+                """
+            ).fetchall()
+            if not rows:
+                return {"reverted": 0, "assignment_ids": [], "reverted_at": timestamp}
+
+            assignment_ids = [int(row["id"]) for row in rows]
+            item_ids = [int(row["item_id"]) for row in rows]
+            assignment_placeholders = ", ".join("?" for _ in assignment_ids)
+            item_placeholders = ", ".join("?" for _ in item_ids)
+            conn.execute(
+                f"""
+                UPDATE pending_notice_assignments
+                SET status = 'pending',
+                    remarks = CASE
+                        WHEN TRIM(COALESCE(remarks, '')) = '' THEN ?
+                        ELSE TRIM(remarks) || ' ' || ?
+                    END,
+                    status_updated_at = ?, status_updated_by = ?,
+                    returned_to_queue_at = ?, returned_to_queue_by = ?,
+                    updated_at = ?
+                WHERE id IN ({assignment_placeholders})
+                """,
+                (
+                    queue_note,
+                    queue_note,
+                    timestamp,
+                    actor_name,
+                    timestamp,
+                    actor_name,
+                    timestamp,
+                    *assignment_ids,
+                ),
+            )
+            conn.execute(
+                f"""
+                UPDATE pending_notice_items
+                SET status = 'pending', updated_at = ?
+                WHERE id IN ({item_placeholders})
+                """,
+                (timestamp, *item_ids),
+            )
+            assignee_counts: dict[str, int] = {}
+            for row in rows:
+                name = str(row["assignee_name"])
+                assignee_counts[name] = assignee_counts.get(name, 0) + 1
+            self._log_event(
+                conn,
+                "pending_notice_assignments_returned_to_queue",
+                actor_role=actor_role,
+                actor_name=actor_name,
+                details=(
+                    f"Returned {len(rows)} current assignment(s) to the ready queue; "
+                    f"previous assignees {json.dumps(assignee_counts)}"
+                ),
+            )
+
+        return {
+            "reverted": len(rows),
+            "assignment_ids": assignment_ids,
+            "reverted_at": timestamp,
+        }
 
     def list_pending_notice_items(
         self,
@@ -3853,6 +3954,8 @@ class MongoAttendanceService(AttendanceService):
                     "remarks": "",
                     "status_updated_at": None,
                     "status_updated_by": None,
+                    "returned_to_queue_at": None,
+                    "returned_to_queue_by": None,
                     "created_at": timestamp,
                     "updated_at": timestamp,
                 }
@@ -3963,12 +4066,101 @@ class MongoAttendanceService(AttendanceService):
         columns = [
             "id", "batch_id", "item_id", "assignee_user_id", "assignee_name",
             "assignment_date", "assigned_by_role", "assigned_by", "status", "remarks",
-            "status_updated_at", "status_updated_by", "created_at", "updated_at",
+            "status_updated_at", "status_updated_by",
+            "returned_to_queue_at", "returned_to_queue_by", "created_at", "updated_at",
             "submission_id", "submission_date", "shift_code", "shift_name",
             "submitted_by_user_id", "submitted_by_name", "source_pc_name",
             "source_acknowledgement_number", "source_remarks", "item_number",
         ]
         return pd.DataFrame(docs, columns=columns)
+
+    def revert_all_assigned_pending_notice(
+        self,
+        actor_role: str,
+        actor_name: str,
+    ) -> dict[str, Any]:
+        """Return every current assigned ACK to the ready queue and retain its history."""
+        actor_role = str(actor_role or "").strip().lower()
+        if actor_role not in {"observer", "admin"}:
+            raise ValueError("Only an observer or admin can return assigned ACKs to the queue.")
+        actor_name = _clean_name(actor_name) or actor_role.title()
+        timestamp = _timestamp()
+        queue_note = f"Returned to ready queue by {actor_name}."
+
+        items = list(
+            self.pending_items.find(
+                {
+                    "status": "assigned",
+                    "current_assignment_id": {"$ne": None},
+                },
+                {"_id": 0, "id": 1, "current_assignment_id": 1},
+            )
+        )
+        assignment_ids = [int(row["current_assignment_id"]) for row in items]
+        assignments = list(
+            self.pending_assignments.find(
+                {"id": {"$in": assignment_ids}, "status": "assigned"},
+                {"_id": 0, "id": 1, "item_id": 1, "assignee_name": 1},
+            )
+        ) if assignment_ids else []
+        assignment_by_id = {int(row["id"]): row for row in assignments}
+        valid_items = [
+            row for row in items
+            if int(row["current_assignment_id"]) in assignment_by_id
+            and int(assignment_by_id[int(row["current_assignment_id"])]["item_id"])
+            == int(row["id"])
+        ]
+        valid_assignment_ids = [int(row["current_assignment_id"]) for row in valid_items]
+        if not valid_assignment_ids:
+            return {"reverted": 0, "assignment_ids": [], "reverted_at": timestamp}
+
+        for assignment_id in valid_assignment_ids:
+            assignment = self.pending_assignments.find_one(
+                {"id": assignment_id}, {"_id": 0, "remarks": 1}
+            ) or {}
+            existing_remarks = str(assignment.get("remarks") or "").strip()
+            remarks = f"{existing_remarks} {queue_note}".strip()
+            self.pending_assignments.update_one(
+                {"id": assignment_id, "status": "assigned"},
+                {
+                    "$set": {
+                        "status": "pending",
+                        "remarks": remarks,
+                        "status_updated_at": timestamp,
+                        "status_updated_by": actor_name,
+                        "returned_to_queue_at": timestamp,
+                        "returned_to_queue_by": actor_name,
+                        "updated_at": timestamp,
+                    }
+                },
+            )
+        self.pending_items.update_many(
+            {
+                "id": {"$in": [int(row["id"]) for row in valid_items]},
+                "status": "assigned",
+                "current_assignment_id": {"$in": valid_assignment_ids},
+            },
+            {"$set": {"status": "pending", "updated_at": timestamp}},
+        )
+        assignee_counts: dict[str, int] = {}
+        for assignment_id in valid_assignment_ids:
+            name = str(assignment_by_id[assignment_id]["assignee_name"])
+            assignee_counts[name] = assignee_counts.get(name, 0) + 1
+        self._log_event(
+            None,
+            "pending_notice_assignments_returned_to_queue",
+            actor_role=actor_role,
+            actor_name=actor_name,
+            details=(
+                f"Returned {len(valid_assignment_ids)} current assignment(s) to the ready queue; "
+                f"previous assignees {json.dumps(assignee_counts)}"
+            ),
+        )
+        return {
+            "reverted": len(valid_assignment_ids),
+            "assignment_ids": valid_assignment_ids,
+            "reverted_at": timestamp,
+        }
 
     def list_pending_notice_items(
         self,
@@ -4151,6 +4343,8 @@ class MongoAttendanceService(AttendanceService):
                 "remarks": "",
                 "status_updated_at": None,
                 "status_updated_by": None,
+                "returned_to_queue_at": None,
+                "returned_to_queue_by": None,
                 "created_at": timestamp,
                 "updated_at": timestamp,
             }
