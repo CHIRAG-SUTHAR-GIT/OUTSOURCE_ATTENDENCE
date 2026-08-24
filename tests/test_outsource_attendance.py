@@ -838,6 +838,120 @@ def test_notice_pending_carries_7_into_next_days_43_for_total_50(tmp_path):
     assert sorted(second_batch["allocations"].values()) == [10, 10, 10, 10, 10]
 
 
+def test_pending_as_is_is_immediately_ready_for_same_day_reassignment(tmp_path):
+    service = AttendanceService(tmp_path / "attendance.sqlite")
+    first_notice = service.add_user(
+        "First Notice",
+        "outsource",
+        "9000000151",
+        department="Notice",
+    )
+    second_notice = service.add_user(
+        "Second Notice",
+        "outsource",
+        "9000000152",
+        department="Notice",
+    )
+    _submit_notice_acks(
+        service,
+        first_notice,
+        1,
+        datetime(2026, 8, 24, 20, 0, tzinfo=IST),
+        start=2500,
+        remarks="Needs another employee.",
+    )
+    service.auto_assign_pending_notice(
+        [first_notice],
+        actor_role="observer",
+        actor_name="Notice Observer",
+        assignment_date="2026-08-24",
+    )
+    first_assignment = service.list_pending_notice_assignments(
+        status_filter="assigned",
+        assignment_date="2026-08-24",
+    ).iloc[0]
+
+    service.update_pending_notice_assignment(
+        int(first_assignment["id"]),
+        status="pending",
+        actor_role="outsource",
+        actor_name="First Notice",
+        remarks="Pending As Is for immediate reassignment.",
+        employee_user_id=first_notice,
+    )
+
+    metrics = service.get_pending_notice_metrics("2026-08-24")
+    assert metrics["new_pending"] == 0
+    assert metrics["carry_forward"] == 1
+    assert metrics["ready_to_assign"] == 1
+    assert metrics["assigned_today"] == 0
+
+    second_batch = service.auto_assign_pending_notice(
+        [second_notice],
+        actor_role="observer",
+        actor_name="Notice Observer",
+        assignment_date="2026-08-24",
+    )
+    assert second_batch["total"] == 1
+    assert second_batch["new_pending"] == 0
+    assert second_batch["carry_forward"] == 1
+    current = service.list_pending_notice_assignments(status_filter="assigned")
+    assert current["assignee_user_id"].tolist() == [second_notice]
+
+
+def test_observer_has_manual_notice_assignment_and_status_rights(tmp_path):
+    service = AttendanceService(tmp_path / "attendance.sqlite")
+    first_notice = service.add_user(
+        "First Notice",
+        "outsource",
+        "9000000161",
+        department="Notice",
+    )
+    second_notice = service.add_user(
+        "Second Notice",
+        "outsource",
+        "9000000162",
+        department="Notice",
+    )
+    _submit_notice_acks(
+        service,
+        first_notice,
+        1,
+        datetime(2026, 8, 24, 20, 0, tzinfo=IST),
+        start=2600,
+        remarks="Observer control test.",
+    )
+    service.auto_assign_pending_notice(
+        [first_notice],
+        actor_role="observer",
+        actor_name="Notice Observer",
+        assignment_date="2026-08-24",
+    )
+    original = service.list_pending_notice_assignments(status_filter="assigned").iloc[0]
+
+    reassigned_id = service.admin_assign_pending_notice_item(
+        int(original["item_id"]),
+        second_notice,
+        actor_name="Notice Observer",
+        assignment_date="2026-08-24",
+        actor_role="observer",
+    )
+    reassigned = service.list_pending_notice_assignments(status_filter="assigned").iloc[0]
+    assert int(reassigned["id"]) == reassigned_id
+    assert int(reassigned["assignee_user_id"]) == second_notice
+    assert reassigned["assigned_by_role"] == "observer"
+
+    service.update_pending_notice_assignment(
+        reassigned_id,
+        status="closed",
+        actor_role="observer",
+        actor_name="Notice Observer",
+        remarks="Closed by observer.",
+    )
+    handled = service.list_pending_notice_assignments(status_filter="handled")
+    assert handled["status"].tolist() == ["closed"]
+
+
 def test_notice_pending_remainder_goes_to_lowest_historical_totals(tmp_path):
     service = AttendanceService(tmp_path / "attendance.sqlite")
     employees = [

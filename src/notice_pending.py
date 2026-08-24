@@ -251,6 +251,12 @@ def _render_ack_cards(
             assignee = row.get("assignee_name")
             if _display_text(assignee, ""):
                 metadata.append(f"Assigned to: {_display_text(assignee)}")
+            assignment_date = row.get("assignment_date")
+            if _display_text(assignment_date, ""):
+                metadata.append(f"Assignment date: {_display_text(assignment_date)}")
+            assigned_by = row.get("assigned_by")
+            if _display_text(assigned_by, ""):
+                metadata.append(f"Assigned by: {_display_text(assigned_by)}")
             if metadata:
                 st.caption("  |  ".join(metadata))
 
@@ -277,6 +283,41 @@ def _render_submission_roster(reports: pd.DataFrame) -> None:
                 with st.container(border=True):
                     st.markdown(f"**{_display_text(employee['outsource_name'])}**")
                     st.caption(f"{submitted_count} ACK(s) submitted")
+
+
+def _render_assignment_people_summary(assignments: pd.DataFrame) -> None:
+    if assignments.empty:
+        _render_empty_state("No employee has received a Notice ACK yet.")
+        return
+    rows = []
+    for employee_name, employee_assignments in assignments.groupby("assignee_name"):
+        statuses = employee_assignments["status"].astype(str)
+        rows.append(
+            {
+                "name": _display_text(employee_name),
+                "total": len(employee_assignments),
+                "active": int((statuses == "assigned").sum()),
+                "pending": int((statuses == "pending").sum()),
+                "completed": int((statuses == "completed").sum()),
+                "closed": int((statuses == "closed").sum()),
+                "reassigned": int((statuses == "superseded").sum()),
+            }
+        )
+    rows.sort(key=lambda row: row["name"].casefold())
+    for start in range(0, len(rows), 3):
+        columns = st.columns(3)
+        for column, employee in zip(columns, rows[start:start + 3]):
+            with column:
+                with st.container(border=True):
+                    st.markdown(f"**{employee['name']}**")
+                    st.caption(
+                        f"Total {employee['total']}  |  Active {employee['active']}  |  "
+                        f"Pending {employee['pending']}"
+                    )
+                    st.caption(
+                        f"Completed {employee['completed']}  |  Closed {employee['closed']}  |  "
+                        f"Reassigned {employee['reassigned']}"
+                    )
 
 
 def _fair_allocation_preview(
@@ -436,7 +477,7 @@ def _render_employee_dashboard(service: AttendanceService, auth: dict[str, Any])
     closed = all_assignments[all_assignments["status"] == "closed"].copy()
     metric_columns = st.columns(3)
     metric_columns[0].metric("Assigned to me", len(assigned))
-    metric_columns[1].metric("Waiting for next shift", len(pending_as_is))
+    metric_columns[1].metric("Returned to queue", len(pending_as_is))
     metric_columns[2].metric("Handled by me", len(completed) + len(closed))
 
     employee_view = st.radio(
@@ -629,8 +670,8 @@ def _render_employee_dashboard(service: AttendanceService, auth: dict[str, Any])
                 )
 
         if not pending_as_is.empty:
-            with st.expander(f"Waiting for reassignment ({len(pending_as_is)})"):
-                st.caption("These ACKs will return to the next shift's assignment queue.")
+            with st.expander(f"Available for reassignment ({len(pending_as_is)})"):
+                st.caption("These ACKs became assignable immediately after you saved Pending As Is.")
                 _render_ack_cards(
                     pending_as_is,
                     "No ACK is waiting for reassignment.",
@@ -833,15 +874,16 @@ def _render_auto_assignment(
             st.error(str(exc))
 
 
-def _render_admin_manual_assignment(
+def _render_manual_assignment(
     service: AttendanceService,
     auth: dict[str, Any],
     assignment_date: date,
+    actor_role: str,
 ) -> None:
     _notice_heading(
-        "Admin only",
+        "Manual control",
         "Move one ACK manually",
-        "Use this only when a specific outstanding ACK must go to a specific Notice employee.",
+        "Observers and admins can send a specific outstanding ACK to a specific Notice employee.",
     )
     items = service.list_pending_notice_items(status_filter="outstanding", limit=1000)
     totals = service.get_pending_employee_totals(active=True)
@@ -890,6 +932,7 @@ def _render_admin_manual_assignment(
                 assignee_user_id=user_options[selected_user],
                 actor_name=auth["name"],
                 assignment_date=assignment_date,
+                actor_role=actor_role,
             )
             st.success("Manual assignment saved successfully.")
             st.rerun()
@@ -976,48 +1019,60 @@ def _render_management_dashboard(
             actor_role=actor_role,
             assignment_date=selected_date,
         )
-        if actor_role == "admin":
-            with st.expander("Admin: manually assign or move one ACK"):
-                _render_admin_manual_assignment(service, auth, selected_date)
+        with st.expander("Manually assign or move one ACK"):
+            _render_manual_assignment(
+                service,
+                auth,
+                selected_date,
+                actor_role,
+            )
 
     else:
         _notice_heading(
-            "Live work board",
-            "Track ACK results without scanning a spreadsheet",
-            "Filter by status and employee. Completed is green, Closed is red, and Pending As Is is amber.",
+            "Assignment ledger",
+            "Track every assigned employee",
+            "This includes current work and previous assignments that were later moved to someone else.",
         )
+        assignment_history = service.list_pending_notice_assignments(
+            status_filter="all",
+            current_only=False,
+        )
+        _render_assignment_people_summary(assignment_history)
+
+        st.markdown("**ACK assignment history**")
         filter_column, employee_column = st.columns(2)
         with filter_column:
             status_filter = st.radio(
                 "Status",
-                options=["Open", "Pending As Is", "Completed", "Closed"],
+                options=["All Records", "Active", "Pending As Is", "Completed", "Closed", "Reassigned"],
                 horizontal=True,
                 key=f"notice_{actor_role}_track_status",
             )
-        query_status = "open" if status_filter in {"Open", "Pending As Is"} else "handled"
-        assignments = service.list_pending_notice_assignments(
-            status_filter=query_status,
-            current_only=True,
-        )
         wanted_status = {
+            "Active": "assigned",
             "Pending As Is": "pending",
             "Completed": "completed",
             "Closed": "closed",
+            "Reassigned": "superseded",
         }.get(status_filter)
-        if wanted_status and not assignments.empty:
-            assignments = assignments[assignments["status"] == wanted_status]
+        assignments = assignment_history
+        if wanted_status and not assignment_history.empty:
+            assignments = assignment_history[assignment_history["status"] == wanted_status]
         with employee_column:
             assignee_names = (
-                sorted(assignments["assignee_name"].dropna().astype(str).unique(), key=str.casefold)
-                if not assignments.empty
+                sorted(
+                    assignment_history["assignee_name"].dropna().astype(str).unique(),
+                    key=str.casefold,
+                )
+                if not assignment_history.empty
                 else []
             )
             assignee_filter = st.selectbox(
                 "Employee",
-                options=["All Notice employees", *assignee_names],
+                options=["All assigned employees", *assignee_names],
                 key=f"notice_{actor_role}_track_employee",
             )
-        if assignee_filter != "All Notice employees" and not assignments.empty:
+        if assignee_filter != "All assigned employees" and not assignments.empty:
             assignments = assignments[assignments["assignee_name"] == assignee_filter]
         st.caption(f"Showing {len(assignments)} matching ACK(s).")
         _render_ack_cards(

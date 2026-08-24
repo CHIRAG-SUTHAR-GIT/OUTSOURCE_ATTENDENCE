@@ -1527,11 +1527,12 @@ class AttendanceService:
                     END), 0) AS new_pending,
                     COALESCE(SUM(CASE
                         WHEN i.status = 'unassigned' AND s.submission_date < ? THEN 1
-                        WHEN i.status IN ('assigned', 'pending') AND a.assignment_date < ? THEN 1
+                        WHEN i.status = 'pending' AND a.assignment_date <= ? THEN 1
+                        WHEN i.status = 'assigned' AND a.assignment_date < ? THEN 1
                         ELSE 0
                     END), 0) AS carry_forward,
                     COALESCE(SUM(CASE
-                        WHEN i.status IN ('assigned', 'pending') AND a.assignment_date = ? THEN 1
+                        WHEN i.status = 'assigned' AND a.assignment_date = ? THEN 1
                         ELSE 0
                     END), 0) AS assigned_today,
                     COALESCE(SUM(CASE WHEN i.status = 'completed' THEN 1 ELSE 0 END), 0) AS completed,
@@ -1544,7 +1545,7 @@ class AttendanceService:
                 LEFT JOIN pending_notice_assignments a ON a.id = i.current_assignment_id
                 WHERE s.submission_date <= ?
                 """,
-                (clean_date, clean_date, clean_date, clean_date, clean_date),
+                (clean_date, clean_date, clean_date, clean_date, clean_date, clean_date),
             ).fetchone()
         new_pending = int(queue["new_pending"] or 0)
         carry_forward = int(queue["carry_forward"] or 0)
@@ -1645,13 +1646,17 @@ class AttendanceService:
                   AND (
                     i.status = 'unassigned'
                     OR (
-                        i.status IN ('assigned', 'pending')
+                        i.status = 'pending'
+                        AND a.assignment_date <= ?
+                    )
+                    OR (
+                        i.status = 'assigned'
                         AND a.assignment_date < ?
                     )
                   )
                 ORDER BY s.submission_date, s.id, i.item_number, i.id
                 """,
-                (clean_date, clean_date),
+                (clean_date, clean_date, clean_date),
             ).fetchall()
             if not tasks:
                 raise ValueError("There are no new or carried-forward pending items to assign.")
@@ -1897,8 +1902,8 @@ class AttendanceService:
         clean_remarks = str(remarks or "").strip()
         if clean_status not in PENDING_EMPLOYEE_STATUSES:
             raise ValueError("Status must be Completed, Pending As Is, or Closed.")
-        if actor_role not in {"outsource", "admin"}:
-            raise ValueError("Only the assigned employee or admin can update this item.")
+        if actor_role not in {"outsource", "observer", "admin"}:
+            raise ValueError("Only the assigned employee, observer, or admin can update this item.")
         if clean_status in {"pending", "closed"} and not clean_remarks:
             raise ValueError("Remarks are required when an item remains pending or is closed.")
         actor_name = _clean_name(actor_name) or actor_role.title()
@@ -1956,9 +1961,13 @@ class AttendanceService:
         assignee_user_id: int,
         actor_name: str = "Admin",
         assignment_date: Any | None = None,
+        actor_role: str = "admin",
     ) -> int:
-        """Admin-only manual assignment or reassignment of one outstanding item."""
-        actor_name = _clean_name(actor_name) or "Admin"
+        """Observer/admin manual assignment or reassignment of one outstanding item."""
+        actor_role = str(actor_role or "").strip().lower()
+        if actor_role not in {"observer", "admin"}:
+            raise ValueError("Only an observer or admin can manually assign Notice ACKs.")
+        actor_name = _clean_name(actor_name) or actor_role.title()
         clean_date = _clean_required_iso_date(assignment_date or now_ist().date(), "Assignment date")
         timestamp = _timestamp()
         with self._connect() as conn:
@@ -2004,11 +2013,11 @@ class AttendanceService:
                     assignment_date, assigned_by_role, assigned_by,
                     status, created_at, updated_at
                 )
-                VALUES (NULL, ?, ?, ?, ?, 'admin', ?, 'assigned', ?, ?)
+                VALUES (NULL, ?, ?, ?, ?, ?, ?, 'assigned', ?, ?)
                 """,
                 (
                     int(item["id"]), int(user["id"]), user["name"], clean_date,
-                    actor_name, timestamp, timestamp,
+                    actor_role, actor_name, timestamp, timestamp,
                 ),
             )
             assignment_id = int(cursor.lastrowid)
@@ -2023,7 +2032,7 @@ class AttendanceService:
             self._log_event(
                 conn,
                 "pending_notice_manual_assignment",
-                actor_role="admin",
+                actor_role=actor_role,
                 actor_name=actor_name,
                 user_id=int(user["id"]),
                 details=f"Item #{item['id']} manually assigned to {user['name']}",
@@ -3650,13 +3659,16 @@ class MongoAttendanceService(AttendanceService):
             if (
                 item.get("status") == "unassigned" and item.get("submission_date") < clean_date
             ) or (
-                item.get("status") in {"assigned", "pending"}
+                item.get("status") == "pending"
+                and str(item.get("current_assignment_date") or "") <= clean_date
+            ) or (
+                item.get("status") == "assigned"
                 and str(item.get("current_assignment_date") or "") < clean_date
             )
         )
         assigned_today = sum(
             1 for item in items
-            if item.get("status") in {"assigned", "pending"}
+            if item.get("status") == "assigned"
             and item.get("current_assignment_date") == clean_date
         )
         return {
@@ -3752,7 +3764,11 @@ class MongoAttendanceService(AttendanceService):
                     "$or": [
                         {"status": "unassigned"},
                         {
-                            "status": {"$in": ["assigned", "pending"]},
+                            "status": "pending",
+                            "current_assignment_date": {"$lte": clean_date},
+                        },
+                        {
+                            "status": "assigned",
                             "current_assignment_date": {"$lt": clean_date},
                         },
                     ],
@@ -4034,8 +4050,8 @@ class MongoAttendanceService(AttendanceService):
         clean_remarks = str(remarks or "").strip()
         if clean_status not in PENDING_EMPLOYEE_STATUSES:
             raise ValueError("Status must be Completed, Pending As Is, or Closed.")
-        if actor_role not in {"outsource", "admin"}:
-            raise ValueError("Only the assigned employee or admin can update this item.")
+        if actor_role not in {"outsource", "observer", "admin"}:
+            raise ValueError("Only the assigned employee, observer, or admin can update this item.")
         if clean_status in {"pending", "closed"} and not clean_remarks:
             raise ValueError("Remarks are required when an item remains pending or is closed.")
         row = self.pending_assignments.find_one({"id": int(assignment_id)})
@@ -4085,8 +4101,12 @@ class MongoAttendanceService(AttendanceService):
         assignee_user_id: int,
         actor_name: str = "Admin",
         assignment_date: Any | None = None,
+        actor_role: str = "admin",
     ) -> int:
-        actor_name = _clean_name(actor_name) or "Admin"
+        actor_role = str(actor_role or "").strip().lower()
+        if actor_role not in {"observer", "admin"}:
+            raise ValueError("Only an observer or admin can manually assign Notice ACKs.")
+        actor_name = _clean_name(actor_name) or actor_role.title()
         clean_date = _clean_required_iso_date(assignment_date or now_ist().date(), "Assignment date")
         user = self.users.find_one(
             {"id": int(assignee_user_id), "role": "outsource", "active": True}
@@ -4125,7 +4145,7 @@ class MongoAttendanceService(AttendanceService):
                 "assignee_user_id": int(user["id"]),
                 "assignee_name": user["name"],
                 "assignment_date": clean_date,
-                "assigned_by_role": "admin",
+                "assigned_by_role": actor_role,
                 "assigned_by": actor_name,
                 "status": "assigned",
                 "remarks": "",
@@ -4149,7 +4169,7 @@ class MongoAttendanceService(AttendanceService):
         self._log_event(
             None,
             "pending_notice_manual_assignment",
-            actor_role="admin",
+            actor_role=actor_role,
             actor_name=actor_name,
             user_id=int(user["id"]),
             details=f"Item #{item['id']} manually assigned to {user['name']}",
