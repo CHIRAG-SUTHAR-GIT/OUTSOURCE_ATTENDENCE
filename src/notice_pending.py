@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import date, datetime
+from datetime import date
 from html import escape
 from typing import Any
 
@@ -16,8 +16,12 @@ from src.outsource_attendance import (
     _auth_key,
     _clean_department,
     _clean_name,
+    _duration_text,
     _is_notice_department,
     _logout_authenticated_role,
+    _optional_datetime,
+    _pending_notice_flow_outcome,
+    _pending_notice_held_minutes,
     classify_shift,
     get_attendance_service,
     now_ist,
@@ -749,6 +753,85 @@ def _render_notice_theme() -> None:
             font-size: 0.74rem;
         }
         .notice-ledger-row strong { color: #242824 !important; font-weight: 600; }
+        .notice-journeys {
+            overflow: hidden;
+            border: 1px solid #dfe2dc;
+            border-radius: 7px;
+            background: #ffffff;
+        }
+        .notice-journey + .notice-journey { border-top: 1px solid #e7eae4; }
+        .notice-journey > summary {
+            display: grid;
+            grid-template-columns: 190px minmax(260px, 1fr) 180px 120px;
+            gap: 0.8rem;
+            align-items: center;
+            min-height: 52px;
+            padding: 0.5rem 0.75rem;
+            cursor: pointer;
+            list-style-position: inside;
+        }
+        .notice-journey > summary:hover { background: #f8faf7; }
+        .notice-journey > summary::marker { color: #5f7668; }
+        .notice-journey-ack {
+            color: #1f5f3d;
+            font-family: "Cascadia Mono", Consolas, monospace !important;
+            font-size: 0.8rem;
+            font-weight: 700;
+        }
+        .notice-journey-path {
+            overflow: hidden;
+            color: #303630;
+            font-size: 0.75rem;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+        }
+        .notice-journey-meta {
+            color: #7b827b;
+            font-size: 0.67rem;
+            line-height: 1.35;
+        }
+        .notice-journey-state small {
+            display: block;
+            margin-top: 0.18rem;
+            color: #818881 !important;
+            font-size: 0.6rem;
+        }
+        .notice-timeline {
+            border-top: 1px solid #e7eae4;
+            background: #fbfcfa;
+        }
+        .notice-timeline-head,
+        .notice-timeline-row {
+            display: grid;
+            grid-template-columns: 70px minmax(190px, 1fr) 170px minmax(220px, 1.25fr) 105px;
+            gap: 0.7rem;
+            align-items: start;
+            padding: 0.48rem 0.8rem;
+        }
+        .notice-timeline-head {
+            color: #808780;
+            background: #f1f4f0;
+            font-size: 0.6rem;
+            font-weight: 650;
+            text-transform: uppercase;
+        }
+        .notice-timeline-row {
+            border-top: 1px solid #e7eae4;
+            color: #333933;
+            font-size: 0.72rem;
+        }
+        .notice-timeline-row strong {
+            display: block;
+            color: #232923 !important;
+            font-weight: 650;
+        }
+        .notice-timeline-row small {
+            display: block;
+            margin-top: 0.1rem;
+            color: #7b827b !important;
+            font-size: 0.64rem;
+            line-height: 1.35;
+        }
         .notice-empty {
             padding: 1.2rem;
             border: 1px dashed #ced3cc;
@@ -766,6 +849,9 @@ def _render_notice_theme() -> None:
             .notice-submission-row { grid-template-columns: 1fr; gap: 0.2rem; }
             .notice-ledger-head { display: none; }
             .notice-ledger-row { grid-template-columns: 1fr repeat(3, 1fr); }
+            .notice-journey > summary { grid-template-columns: 1fr; gap: 0.2rem; }
+            .notice-timeline-head { display: none; }
+            .notice-timeline-row { grid-template-columns: 1fr; gap: 0.25rem; }
             .notice-kpi { border-bottom: 1px solid #e7e9e4; }
         }
         </style>
@@ -821,32 +907,6 @@ def _notice_date_label(value: Any) -> str:
         return date.fromisoformat(raw_value[:10]).strftime("%d %b %Y")
     except ValueError:
         return raw_value
-
-
-def _notice_held_duration(started_at: Any, ended_at: Any | None = None) -> str:
-    """Return a compact duration for an ACK assignment history row."""
-    try:
-        started = datetime.fromisoformat(str(started_at).strip().replace("Z", "+00:00"))
-        ended = (
-            datetime.fromisoformat(str(ended_at).strip().replace("Z", "+00:00"))
-            if ended_at
-            else now_ist()
-        )
-        if started.tzinfo is None and ended.tzinfo is not None:
-            ended = ended.replace(tzinfo=None)
-        elif started.tzinfo is not None and ended.tzinfo is None:
-            ended = ended.replace(tzinfo=started.tzinfo)
-        total_minutes = max(int((ended - started).total_seconds() // 60), 0)
-    except (TypeError, ValueError):
-        return ""
-
-    days, remaining_minutes = divmod(total_minutes, 24 * 60)
-    hours, minutes = divmod(remaining_minutes, 60)
-    if days:
-        return f"{days}d {hours}h"
-    if hours:
-        return f"{hours}h {minutes}m"
-    return f"{max(minutes, 1)}m"
 
 
 def _status_badge_html(status: str) -> str:
@@ -933,13 +993,9 @@ def _render_ack_cards(
         if assigned_by:
             secondary_context.append(f"By {assigned_by}")
         if _display_text(assignee, "") and row.get("created_at"):
-            held_until = row.get("returned_to_queue_at") or row.get("status_updated_at")
-            held_duration = _notice_held_duration(
-                row.get("created_at"),
-                None if status == "assigned" else held_until,
+            secondary_context.append(
+                f"Held {_duration_text(_pending_notice_held_minutes(row))}"
             )
-            if held_duration:
-                secondary_context.append(f"Held {held_duration}")
         returned_by = _display_text(row.get("returned_to_queue_by"), "")
         if returned_by:
             secondary_context.append(f"Returned by {returned_by}")
@@ -1112,6 +1168,136 @@ def _render_assignment_people_summary(assignments: pd.DataFrame) -> None:
         """
         + rendered_rows
         + "</div>",
+        unsafe_allow_html=True,
+    )
+
+
+def _notice_timestamp_label(value: Any) -> str:
+    parsed = _optional_datetime(value)
+    return parsed.strftime("%d %b %Y, %H:%M") if parsed else "-"
+
+
+def _flow_badge_html(outcome: str, status: str) -> str:
+    clean_status = status if status in {"assigned", "pending", "completed", "closed"} else "submitted"
+    label = outcome
+    if "Reassigned" in outcome:
+        label = "Reassigned"
+    elif "Returned" in outcome:
+        label = "Returned"
+        clean_status = "pending"
+    return (
+        f'<span class="notice-status notice-status-{clean_status}">'
+        f'{escape(label)}</span>'
+    )
+
+
+def _render_ack_journeys(assignments: pd.DataFrame) -> None:
+    """Render complete assignment attempts grouped into one compact row per ACK."""
+    if assignments.empty:
+        _render_empty_state("No ACK journey matches these filters.")
+        return
+
+    ordered = assignments.sort_values(
+        by=["item_id", "created_at", "id"],
+        ascending=[True, True, True],
+    ).copy()
+    grouped: list[tuple[Any, pd.DataFrame]] = list(ordered.groupby("item_id", sort=False))
+    grouped.sort(
+        key=lambda pair: _display_text(pair[1].iloc[-1].get("created_at"), ""),
+        reverse=True,
+    )
+    sections: list[str] = []
+    for _, ack_assignments in grouped:
+        records = ack_assignments.to_dict("records")
+        latest = records[-1]
+        acknowledgement_number = _display_text(
+            latest.get("source_acknowledgement_number")
+        )
+        helpline = _display_text(latest.get("source_pc_name"))
+        submitter = _display_text(latest.get("submitted_by_name"))
+        source_date = _notice_date_label(latest.get("submission_date"))
+        status = _display_text(latest.get("status"), "").lower()
+        latest_outcome = _pending_notice_flow_outcome(latest)
+        assignee_path = "  ->  ".join(
+            _display_text(record.get("assignee_name")) for record in records
+        )
+        source_remarks = _display_text(latest.get("source_remarks"), "")
+        timeline_rows: list[str] = [
+            '<div class="notice-timeline-row">'
+            '<div><strong>Start</strong><small>Submission</small></div>'
+            f'<div><strong>{escape(submitter)}</strong><small>{escape(helpline)}</small></div>'
+            f'<div><strong>{escape(_notice_timestamp_label(latest.get("submission_created_at")))}</strong>'
+            f'<small>Shift {escape(_display_text(latest.get("shift_code"), "-"))}</small></div>'
+            '<div><strong>ACK submitted</strong>'
+            f'<small>{escape(source_remarks or "No source remark")}</small></div>'
+            '<div><strong>-</strong><small>Awaiting assignment</small></div>'
+            '</div>'
+        ]
+        for attempt_number, record in enumerate(records, start=1):
+            outcome = _pending_notice_flow_outcome(record)
+            assigned_at = _notice_timestamp_label(record.get("created_at"))
+            assigned_by = _display_text(record.get("assigned_by"), "")
+            assigned_role = _display_text(record.get("assigned_by_role"), "").title()
+            remarks = _display_text(record.get("remarks"), "")
+            event_lines: list[str] = []
+            action_at = _notice_timestamp_label(record.get("action_at"))
+            action_by = _display_text(record.get("action_by"), "")
+            action_status = _display_text(record.get("action_status"), "")
+            if action_at != "-" and action_status != "returned_to_queue":
+                event_lines.append(
+                    f"Action {action_at}{f' by {action_by}' if action_by else ''}"
+                )
+            returned_at = _notice_timestamp_label(record.get("returned_to_queue_at"))
+            returned_by = _display_text(record.get("returned_to_queue_by"), "")
+            if returned_at != "-":
+                event_lines.append(
+                    f"Returned {returned_at}{f' by {returned_by}' if returned_by else ''}"
+                )
+            superseded_at = _notice_timestamp_label(record.get("superseded_at"))
+            superseded_by = _display_text(record.get("superseded_by"), "")
+            if superseded_at != "-":
+                event_lines.append(
+                    f"Reassigned {superseded_at}"
+                    f"{f' by {superseded_by}' if superseded_by else ''}"
+                )
+            event_detail = "<br>".join(escape(line) for line in event_lines)
+            if remarks:
+                event_detail += (
+                    ("<br>" if event_detail else "")
+                    + f"Remark: {escape(remarks)}"
+                )
+            timeline_rows.append(
+                '<div class="notice-timeline-row">'
+                f'<div><strong>#{attempt_number}</strong><small>Assignment</small></div>'
+                f'<div><strong>{escape(_display_text(record.get("assignee_name")))}</strong>'
+                f'<small>By {escape(assigned_role or "-")} · '
+                f'{escape(assigned_by or "-")}</small></div>'
+                f'<div><strong>{escape(assigned_at)}</strong>'
+                f'<small>Assignment date · {escape(_notice_date_label(record.get("assignment_date")))}</small></div>'
+                f'<div><strong>{escape(outcome)}</strong>'
+                f'<small>{event_detail or "No action yet"}</small></div>'
+                f'<div><strong>{escape(_duration_text(_pending_notice_held_minutes(record)))}</strong>'
+                '<small>Held by employee</small></div>'
+                '</div>'
+            )
+        sections.append(
+            '<details class="notice-journey">'
+            '<summary>'
+            f'<span class="notice-journey-ack">{escape(acknowledgement_number)}</span>'
+            f'<span class="notice-journey-path">{escape(assignee_path)}</span>'
+            f'<span class="notice-journey-meta">{escape(helpline)} · {escape(submitter)}<br>'
+            f'{escape(source_date)} · {len(records)} assignment(s)</span>'
+            f'<span class="notice-journey-state">{_flow_badge_html(latest_outcome, status)}'
+            '<small>Open journey</small></span>'
+            '</summary>'
+            '<div class="notice-timeline">'
+            '<div class="notice-timeline-head"><div>Attempt</div><div>Assigned to</div>'
+            '<div>Assigned at</div><div>Outcome and actions</div><div>Held</div></div>'
+            + "".join(timeline_rows)
+            + '</div></details>'
+        )
+    st.markdown(
+        '<div class="notice-journeys">' + "".join(sections) + '</div>',
         unsafe_allow_html=True,
     )
 
@@ -1868,7 +2054,7 @@ def _render_management_dashboard(
         _notice_heading(
             "Assignment ledger",
             "Track every assigned employee",
-            "This includes current work and previous assignments that were later moved to someone else.",
+            "Every assignment, employee action, observer return, reassignment, and held duration remains visible.",
         )
         assignment_history = service.list_pending_notice_assignments(
             status_filter="all",
@@ -1877,27 +2063,82 @@ def _render_management_dashboard(
         _render_assignment_people_summary(assignment_history)
 
         _notice_heading(
-            "History",
-            "ACK assignment activity",
-            "Filter the complete assignment trail without opening individual cards.",
+            "Excel audit",
+            "Download the complete ACK flow",
+            "Choose a date range. ACKs submitted or assigned in that range are included with their complete lifetime journey.",
         )
-        filter_column, employee_column = st.columns(2)
+        all_notice_items = service.list_pending_notice_items(status_filter="all")
+        available_dates: list[date] = []
+        for frame, column_name in (
+            (all_notice_items, "submission_date"),
+            (assignment_history, "assignment_date"),
+        ):
+            if not frame.empty and column_name in frame.columns:
+                for value in frame[column_name].dropna().astype(str).unique():
+                    try:
+                        available_dates.append(date.fromisoformat(value[:10]))
+                    except ValueError:
+                        continue
+        default_from = min(available_dates) if available_dates else now_ist().date()
+        default_to = max(available_dates) if available_dates else now_ist().date()
+        from_column, to_column, download_column = st.columns([0.25, 0.25, 0.5])
+        with from_column:
+            export_from = st.date_input(
+                "From date",
+                value=default_from,
+                key=f"notice_{actor_role}_export_from",
+            )
+        with to_column:
+            export_to = st.date_input(
+                "To date",
+                value=default_to,
+                key=f"notice_{actor_role}_export_to",
+            )
+        with download_column:
+            st.markdown('<div style="height:1.72rem"></div>', unsafe_allow_html=True)
+            if export_from <= export_to:
+                excel_bytes = service.export_pending_notice_flow_workbook(
+                    export_from,
+                    export_to,
+                )
+                st.download_button(
+                    "Download Complete ACK Audit (.xlsx)",
+                    data=excel_bytes,
+                    file_name=(
+                        f"notice_ack_audit_{export_from.isoformat()}_to_"
+                        f"{export_to.isoformat()}.xlsx"
+                    ),
+                    mime=(
+                        "application/vnd.openxmlformats-officedocument."
+                        "spreadsheetml.sheet"
+                    ),
+                    use_container_width=True,
+                    key=f"notice_{actor_role}_flow_download",
+                )
+            else:
+                st.error("From date cannot be after To date.")
+
+        _notice_heading(
+            "Complete history",
+            "ACK journey and handoffs",
+            "One row per ACK. Open it to see every employee, action, timestamp, remark, and held duration in order.",
+        )
+        search_column, filter_column, employee_column = st.columns([0.4, 0.28, 0.32])
+        with search_column:
+            ack_search = st.text_input(
+                "Find ACK",
+                placeholder="Type ACK number",
+                key=f"notice_{actor_role}_track_ack",
+            )
         with filter_column:
             status_filter = st.selectbox(
                 "Status",
-                options=["All Records", "Active", "Pending As Is", "Completed", "Closed", "Reassigned"],
+                options=[
+                    "All Records", "Active", "Pending As Is", "Returned to Queue",
+                    "Completed", "Closed", "Reassigned",
+                ],
                 key=f"notice_{actor_role}_track_status",
             )
-        wanted_status = {
-            "Active": "assigned",
-            "Pending As Is": "pending",
-            "Completed": "completed",
-            "Closed": "closed",
-            "Reassigned": "superseded",
-        }.get(status_filter)
-        assignments = assignment_history
-        if wanted_status and not assignment_history.empty:
-            assignments = assignment_history[assignment_history["status"] == wanted_status]
         with employee_column:
             assignee_names = (
                 sorted(
@@ -1912,14 +2153,66 @@ def _render_management_dashboard(
                 options=["All assigned employees", *assignee_names],
                 key=f"notice_{actor_role}_track_employee",
             )
-        if assignee_filter != "All assigned employees" and not assignments.empty:
-            assignments = assignments[assignments["assignee_name"] == assignee_filter]
-        st.caption(f"Showing {len(assignments)} matching ACK(s).")
-        _render_ack_cards(
-            assignments,
-            "No ACK matches these filters.",
-            limit=500,
+        matching_events = assignment_history
+        if ack_search and not matching_events.empty:
+            matching_events = matching_events[
+                matching_events["source_acknowledgement_number"]
+                .fillna("")
+                .astype(str)
+                .str.contains(ack_search.strip(), case=False, regex=False)
+            ]
+        if status_filter != "All Records" and not matching_events.empty:
+            if status_filter == "Returned to Queue":
+                matching_events = matching_events[
+                    matching_events["returned_to_queue_at"].notna()
+                    | (
+                        matching_events["action_status"].fillna("").astype(str)
+                        == "returned_to_queue"
+                    )
+                ]
+            else:
+                wanted_status = {
+                    "Active": "assigned",
+                    "Pending As Is": "pending",
+                    "Completed": "completed",
+                    "Closed": "closed",
+                    "Reassigned": "superseded",
+                }[status_filter]
+                matching_events = matching_events[
+                    matching_events["status"].astype(str) == wanted_status
+                ]
+                if status_filter == "Pending As Is" and not matching_events.empty:
+                    matching_events = matching_events[
+                        matching_events["returned_to_queue_at"].isna()
+                        & (
+                            matching_events["action_status"].fillna("").astype(str)
+                            != "returned_to_queue"
+                        )
+                    ]
+        if (
+            assignee_filter != "All assigned employees"
+            and not matching_events.empty
+        ):
+            matching_events = matching_events[
+                matching_events["assignee_name"] == assignee_filter
+            ]
+        matching_item_ids = (
+            set(matching_events["item_id"].astype(int).tolist())
+            if not matching_events.empty
+            else set()
         )
+        journey_history = (
+            assignment_history[
+                assignment_history["item_id"].astype(int).isin(matching_item_ids)
+            ]
+            if matching_item_ids and not assignment_history.empty
+            else assignment_history.iloc[0:0]
+        )
+        st.caption(
+            f"{len(matching_item_ids)} ACK journey(s) · {len(journey_history)} assignment event(s). "
+            "Filters select journeys; every handoff inside a matching journey remains visible."
+        )
+        _render_ack_journeys(journey_history)
 
 
 def render_notice_pending_page() -> None:

@@ -1072,6 +1072,178 @@ def test_observer_can_return_all_assigned_notice_acks_and_keep_history(tmp_path)
     assert set(prior_history["status"].tolist()) == {"superseded"}
     assert prior_history["returned_to_queue_at"].notna().all()
     assert prior_history["returned_to_queue_by"].tolist() == ["Notice Observer"] * 3
+    assert set(prior_history["action_status"].tolist()) == {"returned_to_queue"}
+    assert prior_history["action_at"].notna().all()
+    assert prior_history["superseded_at"].notna().all()
+
+
+def test_pending_action_time_is_preserved_after_reassignment(tmp_path):
+    service = AttendanceService(tmp_path / "attendance.sqlite")
+    first_notice = service.add_user(
+        "First Flow Employee", "outsource", "9000000181", department="Notice"
+    )
+    second_notice = service.add_user(
+        "Second Flow Employee", "outsource", "9000000182", department="Notice"
+    )
+    _submit_notice_acks(
+        service,
+        first_notice,
+        1,
+        datetime(2026, 8, 24, 20, 0, tzinfo=IST),
+        start=2800,
+        remarks="Full flow preservation test.",
+    )
+    service.auto_assign_pending_notice(
+        [first_notice], "observer", "Notice Observer", "2026-08-24"
+    )
+    first_assignment = service.list_pending_notice_assignments(
+        status_filter="assigned"
+    ).iloc[0]
+    service.update_pending_notice_assignment(
+        int(first_assignment["id"]),
+        "pending",
+        "outsource",
+        "First Flow Employee",
+        remarks="Pending As Is before handoff.",
+        employee_user_id=first_notice,
+    )
+    pending_record = service.list_pending_notice_assignments(
+        status_filter="pending"
+    ).iloc[0]
+    original_action_at = pending_record["action_at"]
+
+    service.auto_assign_pending_notice(
+        [second_notice], "observer", "Notice Observer", "2026-08-24"
+    )
+    history = service.list_pending_notice_assignments(
+        status_filter="all", current_only=False
+    )
+    original = history[history["id"] == int(first_assignment["id"])].iloc[0]
+
+    assert original["status"] == "superseded"
+    assert original["action_status"] == "pending"
+    assert original["action_at"] == original_action_at
+    assert original["action_by"] == "First Flow Employee"
+    assert original["superseded_at"]
+    assert original["superseded_by"] == "Notice Observer"
+
+    with service._connect() as conn:
+        conn.execute(
+            """
+            UPDATE pending_notice_assignments
+            SET action_status = NULL, action_at = NULL, action_by = NULL
+            WHERE id = ?
+            """,
+            (int(first_assignment["id"]),),
+        )
+    migrated_service = AttendanceService(service.db_path)
+    migrated_history = migrated_service.list_pending_notice_assignments(
+        status_filter="all", current_only=False
+    )
+    migrated_original = migrated_history[
+        migrated_history["id"] == int(first_assignment["id"])
+    ].iloc[0]
+    assert migrated_original["action_status"] == "pending"
+    assert migrated_original["action_at"] == original_action_at
+    assert migrated_original["action_by"] == "First Flow Employee"
+
+
+def test_notice_flow_excel_contains_complete_filtered_journey(tmp_path):
+    service = AttendanceService(tmp_path / "attendance.sqlite")
+    first_notice = service.add_user(
+        "Excel First Employee", "outsource", "9000000191", department="Notice"
+    )
+    second_notice = service.add_user(
+        "Excel Second Employee", "outsource", "9000000192", department="Notice"
+    )
+    first_report = _submit_notice_acks(
+        service,
+        first_notice,
+        1,
+        datetime(2026, 8, 1, 20, 0, tzinfo=IST),
+        start=2900,
+        pc_name="HELPLINE 8",
+        remarks="Included flow ACK.",
+    )[0]
+    service.auto_assign_pending_notice(
+        [first_notice], "observer", "Notice Observer", "2026-08-01"
+    )
+    first_assignment = service.list_pending_notice_assignments(
+        status_filter="assigned"
+    ).iloc[0]
+    service.revert_all_assigned_pending_notice("observer", "Notice Observer")
+    service.auto_assign_pending_notice(
+        [second_notice], "observer", "Notice Observer", "2026-08-01"
+    )
+    second_assignment = service.list_pending_notice_assignments(
+        status_filter="assigned"
+    ).iloc[0]
+    service.update_pending_notice_assignment(
+        int(second_assignment["id"]),
+        "completed",
+        "outsource",
+        "Excel Second Employee",
+        employee_user_id=second_notice,
+    )
+    with service._connect() as conn:
+        conn.execute(
+            """
+            UPDATE pending_notice_assignments
+            SET created_at = '2026-08-01T09:00:00+05:30',
+                action_at = '2026-08-01T10:30:00+05:30',
+                returned_to_queue_at = '2026-08-01T10:30:00+05:30',
+                superseded_at = '2026-08-01T11:00:00+05:30'
+            WHERE id = ?
+            """,
+            (int(first_assignment["id"]),),
+        )
+        conn.execute(
+            """
+            UPDATE pending_notice_assignments
+            SET created_at = '2026-08-01T11:00:00+05:30',
+                action_at = '2026-08-01T12:00:00+05:30',
+                status_updated_at = '2026-08-01T12:00:00+05:30'
+            WHERE id = ?
+            """,
+            (int(second_assignment["id"]),),
+        )
+
+    excluded_report = _submit_notice_acks(
+        service,
+        first_notice,
+        1,
+        datetime(2026, 8, 5, 20, 0, tzinfo=IST),
+        start=2901,
+        pc_name="HELPLINE 9",
+        remarks="Excluded flow ACK.",
+    )[0]
+    service.auto_assign_pending_notice(
+        [first_notice], "observer", "Notice Observer", "2026-08-05"
+    )
+
+    workbook_bytes = service.export_pending_notice_flow_workbook(
+        "2026-08-01", "2026-08-04"
+    )
+    workbook = load_workbook(BytesIO(workbook_bytes), data_only=False)
+
+    assert workbook.sheetnames == ["Overview", "ACK Register", "Assignment Flow"]
+    register = workbook["ACK Register"]
+    flow = workbook["Assignment Flow"]
+    assert register.max_row == 2
+    assert register["A2"].value == f"{2900:014d}"
+    assert register["H2"].value == "Completed"
+    assert register["J2"].value == 2
+    assert register["M2"].value == 150
+    assert "Excel First Employee" in register["O2"].value
+    assert "Excel Second Employee" in register["O2"].value
+    assert flow.max_row == 3
+    assert [flow["B2"].value, flow["B3"].value] == [1, 2]
+    assert flow["H2"].value == "Returned to Queue -> Reassigned"
+    assert flow["H3"].value == "Completed"
+    assert [flow["P2"].value, flow["P3"].value] == [90, 60]
+    assert [flow["Y2"].value, flow["Y3"].value] == ["Yes", "Yes"]
+    assert workbook["Overview"]["A5"].data_type == "f"
+    assert first_report != excluded_report
 
 
 def test_notice_pending_remainder_goes_to_lowest_historical_totals(tmp_path):

@@ -7,6 +7,7 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import socket
 import sqlite3
 import sys
@@ -22,6 +23,7 @@ from openpyxl import Workbook
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 from openpyxl.worksheet.datavalidation import DataValidation
+from openpyxl.worksheet.table import Table, TableStyleInfo
 
 try:
     from pymongo import ASCENDING, DESCENDING, MongoClient, ReturnDocument
@@ -259,6 +261,85 @@ def _coerce_ist(moment: datetime | None) -> datetime:
 
 def _timestamp() -> str:
     return now_ist().isoformat(timespec="seconds")
+
+
+def _optional_text(value: Any) -> str:
+    if value is None:
+        return ""
+    try:
+        if pd.isna(value):
+            return ""
+    except (TypeError, ValueError):
+        pass
+    return str(value).strip()
+
+
+def _optional_datetime(value: Any) -> datetime | None:
+    text = _optional_text(value)
+    if not text:
+        return None
+    try:
+        parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        return parsed.replace(tzinfo=IST)
+    return parsed.astimezone(IST)
+
+
+def _pending_notice_flow_outcome(row: Any) -> str:
+    status = _optional_text(row.get("status")).lower()
+    action_status = _optional_text(row.get("action_status")).lower()
+    returned_at = _optional_text(row.get("returned_to_queue_at"))
+    if status == "superseded":
+        if action_status == "pending":
+            return "Pending As Is -> Reassigned"
+        if action_status == "returned_to_queue" or returned_at:
+            return "Returned to Queue -> Reassigned"
+        return "Reassigned"
+    if action_status == "returned_to_queue" or (status == "pending" and returned_at):
+        return "Returned to Queue"
+    return {
+        "assigned": "Assigned",
+        "pending": "Pending As Is",
+        "completed": "Completed",
+        "closed": "Closed",
+    }.get(status, status.replace("_", " ").title() or "Unknown")
+
+
+def _pending_notice_assignment_end(row: Any) -> datetime | None:
+    status = _optional_text(row.get("status")).lower()
+    if status == "assigned":
+        return None
+    for field in (
+        "action_at",
+        "returned_to_queue_at",
+        "superseded_at",
+        "status_updated_at",
+        "updated_at",
+    ):
+        parsed = _optional_datetime(row.get(field))
+        if parsed is not None:
+            return parsed
+    return None
+
+
+def _pending_notice_held_minutes(row: Any, reference_time: datetime | None = None) -> int:
+    started = _optional_datetime(row.get("created_at"))
+    if started is None:
+        return 0
+    ended = _pending_notice_assignment_end(row) or _coerce_ist(reference_time)
+    return max(int((ended - started).total_seconds() // 60), 0)
+
+
+def _duration_text(total_minutes: int) -> str:
+    days, remaining_minutes = divmod(max(int(total_minutes), 0), 24 * 60)
+    hours, minutes = divmod(remaining_minutes, 60)
+    if days:
+        return f"{days}d {hours}h {minutes}m"
+    if hours:
+        return f"{hours}h {minutes}m"
+    return f"{minutes}m"
 
 
 def _month_label(month: str) -> str:
@@ -600,6 +681,11 @@ class AttendanceService:
                     status_updated_by TEXT,
                     returned_to_queue_at TEXT,
                     returned_to_queue_by TEXT,
+                    action_status TEXT,
+                    action_at TEXT,
+                    action_by TEXT,
+                    superseded_at TEXT,
+                    superseded_by TEXT,
                     created_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL,
                     FOREIGN KEY(batch_id) REFERENCES pending_notice_batches(id),
@@ -698,6 +784,81 @@ class AttendanceService:
             conn.execute(
                 "ALTER TABLE pending_notice_assignments ADD COLUMN returned_to_queue_by TEXT"
             )
+        assignment_migrations = {
+            "action_status": "ALTER TABLE pending_notice_assignments ADD COLUMN action_status TEXT",
+            "action_at": "ALTER TABLE pending_notice_assignments ADD COLUMN action_at TEXT",
+            "action_by": "ALTER TABLE pending_notice_assignments ADD COLUMN action_by TEXT",
+            "superseded_at": "ALTER TABLE pending_notice_assignments ADD COLUMN superseded_at TEXT",
+            "superseded_by": "ALTER TABLE pending_notice_assignments ADD COLUMN superseded_by TEXT",
+        }
+        for column, statement in assignment_migrations.items():
+            if column not in assignment_columns:
+                conn.execute(statement)
+        legacy_action_events = conn.execute(
+            """
+            SELECT actor_name, details, created_at
+            FROM audit_log
+            WHERE event_type = 'pending_notice_status_updated'
+            ORDER BY id
+            """
+        ).fetchall()
+        for event in legacy_action_events:
+            match = re.search(
+                r"Assignment #(\d+).* changed to (pending|completed|closed)\.",
+                str(event["details"] or ""),
+            )
+            if match:
+                conn.execute(
+                    """
+                    UPDATE pending_notice_assignments
+                    SET action_status = ?, action_at = ?, action_by = ?
+                    WHERE id = ? AND action_status IS NULL
+                    """,
+                    (
+                        match.group(2), event["created_at"], event["actor_name"],
+                        int(match.group(1)),
+                    ),
+                )
+        conn.execute(
+            """
+            UPDATE pending_notice_assignments
+            SET action_status = status,
+                action_at = status_updated_at,
+                action_by = status_updated_by
+            WHERE action_status IS NULL
+              AND status IN ('pending', 'completed', 'closed')
+            """
+        )
+        conn.execute(
+            """
+            UPDATE pending_notice_assignments
+            SET action_status = 'returned_to_queue',
+                action_at = returned_to_queue_at,
+                action_by = returned_to_queue_by
+            WHERE action_status IS NULL
+              AND returned_to_queue_at IS NOT NULL
+            """
+        )
+        conn.execute(
+            """
+            UPDATE pending_notice_assignments
+            SET action_status = 'pending',
+                action_at = status_updated_at,
+                action_by = status_updated_by
+            WHERE action_status IS NULL
+              AND status = 'superseded'
+              AND TRIM(COALESCE(remarks, '')) <> ''
+            """
+        )
+        conn.execute(
+            """
+            UPDATE pending_notice_assignments
+            SET superseded_at = status_updated_at,
+                superseded_by = status_updated_by
+            WHERE status = 'superseded'
+              AND superseded_at IS NULL
+            """
+        )
 
     def reset_all_data(self) -> None:
         """Remove all attendance data and reset local integer IDs."""
@@ -1743,10 +1904,14 @@ class AttendanceService:
                         """
                         UPDATE pending_notice_assignments
                         SET status = 'superseded', updated_at = ?,
-                            status_updated_at = ?, status_updated_by = ?
+                            status_updated_at = ?, status_updated_by = ?,
+                            superseded_at = ?, superseded_by = ?
                         WHERE id = ?
                         """,
-                        (timestamp, timestamp, actor_name, int(task["current_assignment_id"])),
+                        (
+                            timestamp, timestamp, actor_name,
+                            timestamp, actor_name, int(task["current_assignment_id"]),
+                        ),
                     )
                 assignment_cursor = conn.execute(
                     """
@@ -1840,8 +2005,11 @@ class AttendanceService:
                     a.assigned_by_role, a.assigned_by, a.status, a.remarks,
                     a.status_updated_at, a.status_updated_by,
                     a.returned_to_queue_at, a.returned_to_queue_by,
+                    a.action_status, a.action_at, a.action_by,
+                    a.superseded_at, a.superseded_by,
                     a.created_at, a.updated_at,
                     s.id AS submission_id, s.submission_date, s.shift_code, s.shift_name,
+                    s.created_at AS submission_created_at,
                     s.outsource_user_id AS submitted_by_user_id,
                     s.outsource_name AS submitted_by_name,
                     s.pc_name AS source_pc_name,
@@ -1903,12 +2071,16 @@ class AttendanceService:
                     END,
                     status_updated_at = ?, status_updated_by = ?,
                     returned_to_queue_at = ?, returned_to_queue_by = ?,
+                    action_status = 'returned_to_queue',
+                    action_at = ?, action_by = ?,
                     updated_at = ?
                 WHERE id IN ({assignment_placeholders})
                 """,
                 (
                     queue_note,
                     queue_note,
+                    timestamp,
+                    actor_name,
                     timestamp,
                     actor_name,
                     timestamp,
@@ -1989,6 +2161,404 @@ class AttendanceService:
             )
         return df.reset_index(drop=True)
 
+    def export_pending_notice_flow_workbook(
+        self,
+        date_from: Any,
+        date_to: Any,
+    ) -> bytes:
+        """Export every selected ACK and its complete assignment journey."""
+        clean_from = _clean_required_iso_date(date_from, "From date")
+        clean_to = _clean_required_iso_date(date_to, "To date")
+        if clean_from > clean_to:
+            raise ValueError("From date cannot be after To date.")
+
+        all_items = self.list_pending_notice_items(status_filter="all")
+        all_assignments = self.list_pending_notice_assignments(
+            status_filter="all",
+            current_only=False,
+        )
+        selected_item_ids: set[int] = set()
+        if not all_items.empty:
+            source_dates = all_items["submission_date"].fillna("").astype(str)
+            source_match = (source_dates >= clean_from) & (source_dates <= clean_to)
+            selected_item_ids.update(
+                all_items.loc[source_match, "item_id"].astype(int).tolist()
+            )
+        if not all_assignments.empty:
+            assignment_dates = all_assignments["assignment_date"].fillna("").astype(str)
+            assignment_match = (
+                (assignment_dates >= clean_from) & (assignment_dates <= clean_to)
+            )
+            selected_item_ids.update(
+                all_assignments.loc[assignment_match, "item_id"].astype(int).tolist()
+            )
+
+        items = (
+            all_items[all_items["item_id"].astype(int).isin(selected_item_ids)].copy()
+            if selected_item_ids and not all_items.empty
+            else all_items.iloc[0:0].copy()
+        )
+        assignments = (
+            all_assignments[
+                all_assignments["item_id"].astype(int).isin(selected_item_ids)
+            ].copy()
+            if selected_item_ids and not all_assignments.empty
+            else all_assignments.iloc[0:0].copy()
+        )
+        if not assignments.empty:
+            assignments = assignments.sort_values(
+                by=["item_id", "created_at", "id"],
+                ascending=[True, True, True],
+            )
+            assignments["attempt_number"] = (
+                assignments.groupby("item_id").cumcount() + 1
+            )
+        generated_at = now_ist()
+
+        workbook = Workbook()
+        workbook.calculation.calcMode = "auto"
+        workbook.calculation.fullCalcOnLoad = True
+        workbook.calculation.forceFullCalc = True
+        overview = workbook.active
+        overview.title = "Overview"
+        register = workbook.create_sheet("ACK Register")
+        flow = workbook.create_sheet("Assignment Flow")
+
+        title_fill = PatternFill("solid", fgColor="202923")
+        accent_fill = PatternFill("solid", fgColor="2F7D62")
+        soft_fill = PatternFill("solid", fgColor="E9F2ED")
+        header_fill = PatternFill("solid", fgColor="DCE7E0")
+        amber_fill = PatternFill("solid", fgColor="FFF1CC")
+        red_fill = PatternFill("solid", fgColor="F9DDDA")
+        green_fill = PatternFill("solid", fgColor="DDF2E5")
+        light_border = Border(bottom=Side(style="thin", color="D8DED9"))
+
+        overview.merge_cells("A1:H1")
+        overview["A1"] = "Notice ACK Audit Export"
+        overview["A1"].fill = title_fill
+        overview["A1"].font = Font(color="FFFFFF", bold=True, size=16)
+        overview["A1"].alignment = Alignment(vertical="center")
+        overview.row_dimensions[1].height = 30
+        overview.merge_cells("A2:H2")
+        overview["A2"] = (
+            f"Selected dates: {clean_from} to {clean_to} | "
+            f"Generated: {generated_at.strftime('%Y-%m-%d %H:%M IST')}"
+        )
+        overview["A2"].font = Font(color="526057", italic=True, size=10)
+        overview["A2"].alignment = Alignment(vertical="center")
+
+        register_headers = [
+            "ACK Number", "Submission Date", "Submitted At", "Submitter", "Helpline", "Shift",
+            "Source Remarks", "Current Status", "Latest Assignee",
+            "Assignment Attempts", "First Assigned At", "Latest Event At",
+            "Total Held Minutes", "Total Held Duration", "Complete Journey",
+        ]
+        register.append(register_headers)
+        item_by_id = {
+            int(row["item_id"]): row for row in items.to_dict("records")
+        }
+        assignment_groups = (
+            {
+                int(item_id): frame.to_dict("records")
+                for item_id, frame in assignments.groupby("item_id", sort=False)
+            }
+            if not assignments.empty
+            else {}
+        )
+        status_labels = {
+            "unassigned": "Ready / Unassigned",
+            "assigned": "Assigned",
+            "pending": "Pending As Is",
+            "completed": "Completed",
+            "closed": "Closed",
+        }
+
+        def excel_datetime(value: Any) -> datetime | None:
+            parsed = _optional_datetime(value)
+            return parsed.replace(tzinfo=None) if parsed else None
+
+        def excel_date(value: Any) -> date | None:
+            text = _optional_text(value)
+            try:
+                return date.fromisoformat(text[:10]) if text else None
+            except ValueError:
+                return None
+
+        for item_id, item in sorted(
+            item_by_id.items(),
+            key=lambda pair: (
+                _optional_text(pair[1].get("submission_date")),
+                _optional_text(pair[1].get("source_acknowledgement_number")),
+            ),
+        ):
+            item_assignments = assignment_groups.get(item_id, [])
+            journey_parts: list[str] = []
+            total_minutes = 0
+            latest_event: datetime | None = None
+            for assignment in item_assignments:
+                held_minutes = _pending_notice_held_minutes(assignment, generated_at)
+                total_minutes += held_minutes
+                outcome = _pending_notice_flow_outcome(assignment)
+                journey_parts.append(
+                    f"{_optional_text(assignment.get('assignee_name'))} "
+                    f"[{_duration_text(held_minutes)}] {outcome}"
+                )
+                event_time = (
+                    _pending_notice_assignment_end(assignment)
+                    or _optional_datetime(assignment.get("created_at"))
+                )
+                if event_time is not None and (
+                    latest_event is None or event_time > latest_event
+                ):
+                    latest_event = event_time
+            first_assignment = item_assignments[0] if item_assignments else {}
+            latest_assignment = item_assignments[-1] if item_assignments else {}
+            current_status = _optional_text(item.get("status")).lower()
+            current_status_label = status_labels.get(
+                current_status,
+                current_status.replace("_", " ").title() or "Unknown",
+            )
+            if (
+                current_status == "pending"
+                and _optional_text(latest_assignment.get("action_status"))
+                == "returned_to_queue"
+            ):
+                current_status_label = "Returned to Queue"
+            register.append(
+                [
+                    _optional_text(item.get("source_acknowledgement_number")),
+                    excel_date(item.get("submission_date")),
+                    excel_datetime(item.get("created_at")),
+                    _optional_text(item.get("submitted_by_name")),
+                    _optional_text(item.get("source_pc_name")),
+                    " - ".join(
+                        part for part in (
+                            _optional_text(item.get("shift_code")),
+                            _optional_text(item.get("shift_name")),
+                        ) if part
+                    ),
+                    _optional_text(item.get("source_remarks")),
+                    current_status_label,
+                    _optional_text(latest_assignment.get("assignee_name")),
+                    len(item_assignments),
+                    excel_datetime(first_assignment.get("created_at")),
+                    latest_event.replace(tzinfo=None) if latest_event else None,
+                    total_minutes,
+                    _duration_text(total_minutes),
+                    " -> ".join(journey_parts) or "Not assigned yet",
+                ]
+            )
+
+        flow_headers = [
+            "ACK Number", "Attempt", "Assignment Date", "Assigned At", "Assigned To",
+            "Assigned By Role", "Assigned By", "Outcome", "Employee / System Remarks",
+            "Action At", "Action By", "Returned At", "Returned By", "Reassigned At",
+            "Reassigned By", "Held Minutes", "Held Duration", "Current Assignment",
+            "Source Submission Date", "Source Submitted At", "Submitter", "Helpline", "Shift",
+            "Source Remarks",
+            "Assignment Event In Selected Range",
+        ]
+        flow.append(flow_headers)
+        for assignment in assignments.to_dict("records"):
+            item = item_by_id.get(int(assignment["item_id"]), {})
+            held_minutes = _pending_notice_held_minutes(assignment, generated_at)
+            assignment_date = _optional_text(assignment.get("assignment_date"))
+            flow.append(
+                [
+                    _optional_text(assignment.get("source_acknowledgement_number")),
+                    int(assignment.get("attempt_number") or 0),
+                    excel_date(assignment_date),
+                    excel_datetime(assignment.get("created_at")),
+                    _optional_text(assignment.get("assignee_name")),
+                    _optional_text(assignment.get("assigned_by_role")).title(),
+                    _optional_text(assignment.get("assigned_by")),
+                    _pending_notice_flow_outcome(assignment),
+                    _optional_text(assignment.get("remarks")),
+                    excel_datetime(assignment.get("action_at")),
+                    _optional_text(assignment.get("action_by")),
+                    excel_datetime(assignment.get("returned_to_queue_at")),
+                    _optional_text(assignment.get("returned_to_queue_by")),
+                    excel_datetime(assignment.get("superseded_at")),
+                    _optional_text(assignment.get("superseded_by")),
+                    held_minutes,
+                    _duration_text(held_minutes),
+                    (
+                        "Yes"
+                        if int(item.get("current_assignment_id") or 0)
+                        == int(assignment.get("id") or 0)
+                        else "No"
+                    ),
+                    excel_date(assignment.get("submission_date")),
+                    excel_datetime(assignment.get("submission_created_at")),
+                    _optional_text(assignment.get("submitted_by_name")),
+                    _optional_text(assignment.get("source_pc_name")),
+                    " - ".join(
+                        part for part in (
+                            _optional_text(assignment.get("shift_code")),
+                            _optional_text(assignment.get("shift_name")),
+                        ) if part
+                    ),
+                    _optional_text(assignment.get("source_remarks")),
+                    "Yes" if clean_from <= assignment_date <= clean_to else "No",
+                ]
+            )
+
+        register_end = max(register.max_row, 2)
+        flow_end = max(flow.max_row, 2)
+        overview_values = [
+            ("ACKs included", f"=COUNTA('ACK Register'!A2:A{register_end})"),
+            ("Assignment events", f"=COUNTA('Assignment Flow'!A2:A{flow_end})"),
+            ("Completed", f'=COUNTIF(\'ACK Register\'!H2:H{register_end},"Completed")'),
+            ("Closed", f'=COUNTIF(\'ACK Register\'!H2:H{register_end},"Closed")'),
+        ]
+        for index, (label, formula) in enumerate(overview_values):
+            label_column = 1 + index * 2
+            overview.cell(row=4, column=label_column, value=label)
+            overview.cell(row=5, column=label_column, value=formula)
+            overview.cell(row=4, column=label_column).fill = soft_fill
+            overview.cell(row=5, column=label_column).fill = soft_fill
+            overview.cell(row=4, column=label_column).font = Font(
+                color="526057", bold=True, size=9
+            )
+            overview.cell(row=5, column=label_column).font = Font(
+                color="15221A", bold=True, size=16
+            )
+            overview.merge_cells(
+                start_row=4,
+                start_column=label_column,
+                end_row=4,
+                end_column=label_column + 1,
+            )
+            overview.merge_cells(
+                start_row=5,
+                start_column=label_column,
+                end_row=5,
+                end_column=label_column + 1,
+            )
+        overview.merge_cells("A8:H8")
+        overview["A8"] = "How the date filter works"
+        overview["A8"].fill = accent_fill
+        overview["A8"].font = Font(color="FFFFFF", bold=True)
+        overview.merge_cells("A9:H10")
+        overview["A9"] = (
+            "The export includes every ACK submitted or assigned during the selected dates. "
+            "For each included ACK, the Assignment Flow sheet keeps its complete lifetime "
+            "journey, including events outside the selected range, so no handoff is broken."
+        )
+        overview["A9"].alignment = Alignment(wrap_text=True, vertical="top")
+        overview.merge_cells("A12:H12")
+        overview["A12"] = "Workbook contents"
+        overview["A12"].fill = header_fill
+        overview["A12"].font = Font(bold=True, color="202923")
+        overview["A13"] = "ACK Register"
+        overview["B13"] = "One row per ACK with the current result and complete journey."
+        overview["A14"] = "Assignment Flow"
+        overview["B14"] = "One row per assignment attempt with every actor and timestamp."
+        overview.merge_cells("B13:H13")
+        overview.merge_cells("B14:H14")
+
+        def style_data_sheet(
+            worksheet: Any,
+            widths: list[int],
+            table_name: str,
+        ) -> None:
+            worksheet.sheet_view.showGridLines = False
+            worksheet.freeze_panes = "A2"
+            worksheet.auto_filter.ref = worksheet.dimensions
+            for cell in worksheet[1]:
+                cell.fill = title_fill
+                cell.font = Font(color="FFFFFF", bold=True, size=9)
+                cell.alignment = Alignment(wrap_text=True, vertical="center")
+            worksheet.row_dimensions[1].height = 30
+            for row in worksheet.iter_rows(min_row=2):
+                for cell in row:
+                    cell.border = light_border
+                    cell.alignment = Alignment(vertical="top", wrap_text=True)
+            for column, width in enumerate(widths, start=1):
+                worksheet.column_dimensions[get_column_letter(column)].width = width
+            if worksheet.max_row > 1:
+                table = Table(
+                    displayName=table_name,
+                    ref=f"A1:{get_column_letter(worksheet.max_column)}{worksheet.max_row}",
+                )
+                table.tableStyleInfo = TableStyleInfo(
+                    name="TableStyleMedium4",
+                    showFirstColumn=False,
+                    showLastColumn=False,
+                    showRowStripes=True,
+                    showColumnStripes=False,
+                )
+                worksheet.add_table(table)
+
+        style_data_sheet(
+            register,
+            [18, 14, 20, 24, 15, 16, 42, 20, 24, 12, 20, 20, 14, 18, 55],
+            "NoticeAckRegister",
+        )
+        style_data_sheet(
+            flow,
+            [18, 9, 14, 20, 24, 16, 22, 30, 42, 20, 22, 20, 22, 20, 22,
+             14, 16, 14, 18, 20, 24, 15, 16, 42, 16],
+            "NoticeAssignmentFlow",
+        )
+        for worksheet in (register, flow):
+            for column in range(1, worksheet.max_column + 1):
+                header = worksheet.cell(row=1, column=column).value
+                if header == "ACK Number":
+                    for cell in worksheet.iter_cols(
+                        min_col=column,
+                        max_col=column,
+                        min_row=2,
+                        max_row=worksheet.max_row,
+                    ):
+                        for value_cell in cell:
+                            value_cell.number_format = "@"
+                if header in {
+                    "Submission Date", "Assignment Date", "Source Submission Date"
+                }:
+                    for row_number in range(2, worksheet.max_row + 1):
+                        worksheet.cell(row=row_number, column=column).number_format = "yyyy-mm-dd"
+                if header in {
+                    "Submitted At", "Source Submitted At", "First Assigned At",
+                    "Latest Event At", "Assigned At", "Action At", "Returned At",
+                    "Reassigned At",
+                }:
+                    for row_number in range(2, worksheet.max_row + 1):
+                        worksheet.cell(row=row_number, column=column).number_format = (
+                            "yyyy-mm-dd hh:mm"
+                        )
+        for row_number in range(2, register.max_row + 1):
+            status_cell = register.cell(row=row_number, column=8)
+            if status_cell.value == "Completed":
+                status_cell.fill = green_fill
+            elif status_cell.value == "Closed":
+                status_cell.fill = red_fill
+            elif status_cell.value in {
+                "Pending As Is", "Returned to Queue", "Ready / Unassigned"
+            }:
+                status_cell.fill = amber_fill
+        for row_number in range(2, flow.max_row + 1):
+            outcome_cell = flow.cell(row=row_number, column=8)
+            outcome = str(outcome_cell.value or "")
+            if outcome == "Completed":
+                outcome_cell.fill = green_fill
+            elif outcome == "Closed":
+                outcome_cell.fill = red_fill
+            elif "Pending" in outcome or "Returned" in outcome:
+                outcome_cell.fill = amber_fill
+
+        overview.sheet_view.showGridLines = False
+        overview.column_dimensions["A"].width = 21
+        for column in "BCDEFGH":
+            overview.column_dimensions[column].width = 15
+        overview.row_dimensions[9].height = 32
+        overview.freeze_panes = "A4"
+
+        output = BytesIO()
+        workbook.save(output)
+        output.seek(0)
+        return output.getvalue()
+
     def update_pending_notice_assignment(
         self,
         assignment_id: int,
@@ -2035,10 +2605,14 @@ class AttendanceService:
                 """
                 UPDATE pending_notice_assignments
                 SET status = ?, remarks = ?, status_updated_at = ?,
-                    status_updated_by = ?, updated_at = ?
+                    status_updated_by = ?, action_status = ?, action_at = ?,
+                    action_by = ?, updated_at = ?
                 WHERE id = ?
                 """,
-                (clean_status, clean_remarks, timestamp, actor_name, timestamp, int(row["id"])),
+                (
+                    clean_status, clean_remarks, timestamp, actor_name,
+                    clean_status, timestamp, actor_name, timestamp, int(row["id"]),
+                ),
             )
             conn.execute(
                 "UPDATE pending_notice_items SET status = ?, updated_at = ? WHERE id = ?",
@@ -2102,10 +2676,14 @@ class AttendanceService:
                     """
                     UPDATE pending_notice_assignments
                     SET status = 'superseded', status_updated_at = ?,
-                        status_updated_by = ?, updated_at = ?
+                        status_updated_by = ?, superseded_at = ?,
+                        superseded_by = ?, updated_at = ?
                     WHERE id = ?
                     """,
-                    (timestamp, actor_name, timestamp, int(item["current_assignment_id"])),
+                    (
+                        timestamp, actor_name, timestamp, actor_name,
+                        timestamp, int(item["current_assignment_id"]),
+                    ),
                 )
             cursor = conn.execute(
                 """
@@ -3935,6 +4513,8 @@ class MongoAttendanceService(AttendanceService):
                             "status": "superseded",
                             "status_updated_at": timestamp,
                             "status_updated_by": actor_name,
+                            "superseded_at": timestamp,
+                            "superseded_by": actor_name,
                             "updated_at": timestamp,
                         }
                     },
@@ -3956,6 +4536,11 @@ class MongoAttendanceService(AttendanceService):
                     "status_updated_by": None,
                     "returned_to_queue_at": None,
                     "returned_to_queue_by": None,
+                    "action_status": None,
+                    "action_at": None,
+                    "action_by": None,
+                    "superseded_at": None,
+                    "superseded_by": None,
                     "created_at": timestamp,
                     "updated_at": timestamp,
                 }
@@ -4018,6 +4603,42 @@ class MongoAttendanceService(AttendanceService):
         if limit is not None:
             cursor = cursor.limit(max(int(limit), 0))
         assignments = list(cursor)
+        legacy_assignment_by_id = {
+            int(row["id"]): row
+            for row in assignments
+            if not row.get("action_status")
+        }
+        if legacy_assignment_by_id:
+            for event in self.audit.find(
+                {"event_type": "pending_notice_status_updated"},
+                {"_id": 0, "actor_name": 1, "details": 1, "created_at": 1},
+            ).sort("id", ASCENDING):
+                match = re.search(
+                    r"Assignment #(\d+).* changed to (pending|completed|closed)\.",
+                    str(event.get("details") or ""),
+                )
+                if not match:
+                    continue
+                assignment = legacy_assignment_by_id.get(int(match.group(1)))
+                if assignment is None or assignment.get("action_status"):
+                    continue
+                assignment["action_status"] = match.group(2)
+                assignment["action_at"] = event.get("created_at")
+                assignment["action_by"] = event.get("actor_name")
+        for assignment in assignments:
+            if (
+                assignment.get("status") == "superseded"
+                and not assignment.get("superseded_at")
+            ):
+                assignment["superseded_at"] = assignment.get("status_updated_at")
+                assignment["superseded_by"] = assignment.get("status_updated_by")
+            if (
+                not assignment.get("action_status")
+                and assignment.get("returned_to_queue_at")
+            ):
+                assignment["action_status"] = "returned_to_queue"
+                assignment["action_at"] = assignment.get("returned_to_queue_at")
+                assignment["action_by"] = assignment.get("returned_to_queue_by")
         if current_only and assignments:
             item_by_id = {
                 int(row["id"]): row
@@ -4053,6 +4674,7 @@ class MongoAttendanceService(AttendanceService):
                     **{key: value for key, value in row.items() if key != "_id"},
                     "submission_id": source.get("id"),
                     "submission_date": source.get("submission_date", ""),
+                    "submission_created_at": source.get("created_at"),
                     "shift_code": source.get("shift_code", ""),
                     "shift_name": source.get("shift_name", ""),
                     "submitted_by_user_id": source.get("outsource_user_id"),
@@ -4067,8 +4689,11 @@ class MongoAttendanceService(AttendanceService):
             "id", "batch_id", "item_id", "assignee_user_id", "assignee_name",
             "assignment_date", "assigned_by_role", "assigned_by", "status", "remarks",
             "status_updated_at", "status_updated_by",
-            "returned_to_queue_at", "returned_to_queue_by", "created_at", "updated_at",
-            "submission_id", "submission_date", "shift_code", "shift_name",
+            "returned_to_queue_at", "returned_to_queue_by",
+            "action_status", "action_at", "action_by",
+            "superseded_at", "superseded_by", "created_at", "updated_at",
+            "submission_id", "submission_date", "submission_created_at",
+            "shift_code", "shift_name",
             "submitted_by_user_id", "submitted_by_name", "source_pc_name",
             "source_acknowledgement_number", "source_remarks", "item_number",
         ]
@@ -4130,6 +4755,9 @@ class MongoAttendanceService(AttendanceService):
                         "status_updated_by": actor_name,
                         "returned_to_queue_at": timestamp,
                         "returned_to_queue_by": actor_name,
+                        "action_status": "returned_to_queue",
+                        "action_at": timestamp,
+                        "action_by": actor_name,
                         "updated_at": timestamp,
                     }
                 },
@@ -4267,6 +4895,9 @@ class MongoAttendanceService(AttendanceService):
                     "remarks": clean_remarks,
                     "status_updated_at": timestamp,
                     "status_updated_by": actor_name,
+                    "action_status": clean_status,
+                    "action_at": timestamp,
+                    "action_by": actor_name,
                     "updated_at": timestamp,
                 }
             },
@@ -4324,6 +4955,8 @@ class MongoAttendanceService(AttendanceService):
                         "status": "superseded",
                         "status_updated_at": timestamp,
                         "status_updated_by": actor_name,
+                        "superseded_at": timestamp,
+                        "superseded_by": actor_name,
                         "updated_at": timestamp,
                     }
                 },
@@ -4345,6 +4978,11 @@ class MongoAttendanceService(AttendanceService):
                 "status_updated_by": None,
                 "returned_to_queue_at": None,
                 "returned_to_queue_by": None,
+                "action_status": None,
+                "action_at": None,
+                "action_by": None,
+                "superseded_at": None,
+                "superseded_by": None,
                 "created_at": timestamp,
                 "updated_at": timestamp,
             }
