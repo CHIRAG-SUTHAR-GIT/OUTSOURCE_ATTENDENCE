@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import date
+from html import escape
 from typing import Any
 
 import pandas as pd
@@ -12,7 +13,6 @@ from src.outsource_attendance import (
     ADMIN_PASSWORD_ENV_VAR,
     HELPLINE_OPTIONS,
     AttendanceService,
-    SHIFT_LABELS,
     _auth_key,
     _clean_department,
     _clean_name,
@@ -26,6 +26,11 @@ from src.outsource_attendance import (
 
 
 NOTICE_ROLES = ["Employee", "Observer", "Admin"]
+NOTICE_ROLE_LABELS = {
+    "Employee": "Employee — Submit & complete ACKs",
+    "Observer": "Observer — Review & distribute",
+    "Admin": "Admin — Full control",
+}
 STATUS_LABELS = {
     "assigned": "Assigned",
     "pending": "Pending As Is",
@@ -34,6 +39,239 @@ STATUS_LABELS = {
     "unassigned": "Unassigned",
     "superseded": "Reassigned",
 }
+
+
+def _render_notice_theme() -> None:
+    st.markdown(
+        """
+        <style>
+        @import url('https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&display=swap');
+
+        .stApp {
+            background: linear-gradient(180deg, #f4f7fb 0%, #ffffff 34rem);
+        }
+        .stApp [data-testid="stMainBlockContainer"] {
+            max-width: 1480px;
+            padding-top: 1.25rem;
+        }
+        .stApp [data-testid="stMainBlockContainer"] p,
+        .stApp [data-testid="stMainBlockContainer"] label,
+        .stApp [data-testid="stMainBlockContainer"] input,
+        .stApp [data-testid="stMainBlockContainer"] textarea,
+        .stApp [data-testid="stMainBlockContainer"] button,
+        .stApp [data-testid="stMainBlockContainer"] [data-baseweb="select"] * {
+            font-family: 'DM Sans', Arial, sans-serif !important;
+        }
+        .stApp h1::after { display: none !important; }
+        .notice-hero {
+            padding: 1.55rem 1.7rem;
+            border-radius: 18px;
+            color: #ffffff;
+            background: linear-gradient(120deg, #102a56 0%, #175cd3 58%, #0f9f8f 100%);
+            box-shadow: 0 18px 42px rgba(23, 92, 211, 0.18);
+            margin-bottom: 1rem;
+        }
+        .notice-kicker {
+            font: 700 0.72rem/1.2 'DM Sans', Arial, sans-serif;
+            letter-spacing: 0.13em;
+            text-transform: uppercase;
+            color: #b9d6ff;
+            margin-bottom: 0.45rem;
+        }
+        .notice-hero h1 {
+            font: 700 clamp(1.65rem, 3vw, 2.45rem)/1.1 'DM Sans', Arial, sans-serif !important;
+            color: #ffffff !important;
+            margin: 0;
+            padding: 0;
+        }
+        .notice-hero p {
+            color: #e7f0ff !important;
+            max-width: 850px;
+            margin: 0.65rem 0 0;
+            font-size: 0.98rem;
+        }
+        .notice-userbar {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 0.55rem;
+            align-items: center;
+            margin: 0.2rem 0 1rem;
+        }
+        .notice-chip {
+            display: inline-flex;
+            align-items: center;
+            min-height: 32px;
+            padding: 0.35rem 0.7rem;
+            border: 1px solid #d7e2f2;
+            border-radius: 999px;
+            background: #ffffff;
+            color: #29415f;
+            font: 600 0.82rem/1 'DM Sans', Arial, sans-serif;
+        }
+        .notice-flow {
+            display: grid;
+            grid-template-columns: repeat(3, minmax(0, 1fr));
+            gap: 0.75rem;
+            margin: 0.8rem 0 1.1rem;
+        }
+        .notice-step {
+            display: grid;
+            grid-template-columns: 36px 1fr;
+            gap: 0.65rem;
+            align-items: start;
+            padding: 0.85rem;
+            border: 1px solid #dce5f2;
+            border-radius: 13px;
+            background: #ffffff;
+            box-shadow: 0 8px 24px rgba(32, 59, 96, 0.06);
+        }
+        .notice-step-number {
+            display: grid;
+            place-items: center;
+            width: 36px;
+            height: 36px;
+            border-radius: 10px;
+            background: #e8f1ff;
+            color: #175cd3;
+            font: 700 0.9rem/1 'DM Sans', Arial, sans-serif;
+        }
+        .notice-step strong {
+            display: block;
+            color: #152f50;
+            font: 700 0.9rem/1.2 'DM Sans', Arial, sans-serif;
+            margin: 0.1rem 0 0.25rem;
+        }
+        .notice-step span {
+            color: #62748b;
+            font: 400 0.8rem/1.35 'DM Sans', Arial, sans-serif;
+        }
+        .notice-heading { margin: 0.3rem 0 0.8rem; }
+        .notice-heading small {
+            color: #175cd3;
+            font: 700 0.7rem/1 'DM Sans', Arial, sans-serif;
+            letter-spacing: 0.1em;
+            text-transform: uppercase;
+        }
+        .notice-heading h2 {
+            color: #152f50;
+            font: 700 1.35rem/1.2 'DM Sans', Arial, sans-serif !important;
+            margin: 0.25rem 0;
+        }
+        .notice-heading p {
+            color: #6a7b91 !important;
+            font-size: 0.9rem;
+            margin: 0;
+        }
+        .stApp div[data-testid="stForm"] {
+            border: 1px solid #dce5f2 !important;
+            border-top: 1px solid #dce5f2 !important;
+            border-radius: 15px !important;
+            background: #ffffff !important;
+            box-shadow: 0 12px 32px rgba(32, 59, 96, 0.07) !important;
+        }
+        .stApp div[data-testid="stMetric"] {
+            border: 1px solid #dce5f2 !important;
+            border-top: 1px solid #dce5f2 !important;
+            border-radius: 13px !important;
+            box-shadow: 0 8px 22px rgba(32, 59, 96, 0.055) !important;
+        }
+        .stApp .stButton > button,
+        .stApp div[data-testid="stFormSubmitButton"] > button {
+            border-color: #175cd3 !important;
+            background: #175cd3 !important;
+            color: #ffffff !important;
+            border-radius: 10px !important;
+            box-shadow: none !important;
+        }
+        .stApp .stButton > button:hover,
+        .stApp div[data-testid="stFormSubmitButton"] > button:hover {
+            border-color: #102a56 !important;
+            background: #102a56 !important;
+        }
+        .stApp [data-testid="stTabs"] button {
+            font-family: 'DM Sans', Arial, sans-serif !important;
+            color: #5c6f87;
+            font-weight: 600;
+        }
+        .stApp [data-testid="stTabs"] button[aria-selected="true"] {
+            color: #175cd3 !important;
+            border-bottom-color: #175cd3 !important;
+        }
+        .stApp .stDataFrame {
+            border: 1px solid #dce5f2 !important;
+            border-radius: 13px !important;
+            box-shadow: 0 8px 24px rgba(32, 59, 96, 0.05) !important;
+        }
+        .stApp .st-key-notice_pending_portal div[role="radiogroup"] {
+            display: grid;
+            grid-template-columns: repeat(3, minmax(0, 1fr));
+            gap: 0.65rem;
+        }
+        .stApp .st-key-notice_pending_portal div[role="radiogroup"] label {
+            min-height: 50px;
+            justify-content: center;
+            border: 1px solid #cad8ea;
+            border-radius: 11px;
+            font-weight: 600;
+        }
+        @media (max-width: 780px) {
+            .notice-flow { grid-template-columns: 1fr; }
+            .stApp .st-key-notice_pending_portal div[role="radiogroup"] { grid-template-columns: 1fr; }
+        }
+        </style>
+        """,
+        unsafe_allow_html=True,
+    )
+
+
+def _notice_heading(kicker: str, title: str, description: str = "") -> None:
+    st.markdown(
+        f"""
+        <div class="notice-heading">
+            <small>{kicker}</small>
+            <h2>{title}</h2>
+            <p>{description}</p>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+
+def _notice_flow(steps: list[tuple[str, str]]) -> None:
+    cards = "".join(
+        f"""
+        <div class="notice-step">
+            <div class="notice-step-number">{index}</div>
+            <div><strong>{title}</strong><span>{description}</span></div>
+        </div>
+        """
+        for index, (title, description) in enumerate(steps, start=1)
+    )
+    st.markdown(f'<div class="notice-flow">{cards}</div>', unsafe_allow_html=True)
+
+
+def _render_notice_table(
+    display: pd.DataFrame | Any,
+    empty_message: str,
+    *,
+    status_colors: bool = False,
+) -> None:
+    base_df = display.data if hasattr(display, "data") else display
+    if isinstance(base_df, pd.DataFrame) and base_df.empty:
+        st.info(empty_message)
+        return
+    rendered = _status_styler(display) if status_colors and isinstance(display, pd.DataFrame) else display
+    st.dataframe(
+        rendered,
+        use_container_width=True,
+        hide_index=True,
+        column_config={
+            "ACK Number": st.column_config.TextColumn("ACK Number", width="medium"),
+            "Remarks": st.column_config.TextColumn("Remarks", width="large"),
+            "Source Remarks": st.column_config.TextColumn("Source Remarks", width="large"),
+            "Employee Remarks": st.column_config.TextColumn("Employee Remarks", width="large"),
+        },
+    )
 
 
 def _assignment_ack_label(row: Any) -> str:
@@ -72,7 +310,11 @@ def _require_notice_user_auth(
         return None
 
     role_title = "Employee" if role == "outsource" else "Observer"
-    st.subheader(f"Notice {role_title} Login")
+    _notice_heading(
+        "Secure access",
+        f"Notice {role_title} sign in",
+        "Only active Notice department accounts are shown here.",
+    )
     user_options = {str(row["name"]): int(row["id"]) for _, row in users.iterrows()}
     with st.form(f"notice_pending_{role}_login"):
         selected_label = st.selectbox(
@@ -86,7 +328,7 @@ def _require_notice_user_auth(
             st.caption("Use the same mobile number saved in User Management.")
         else:
             credential = st.text_input("Observer password", type="password")
-        submitted = st.form_submit_button("Open Notice Pending", type="primary", use_container_width=True)
+        submitted = st.form_submit_button("Continue to My Workspace", type="primary", use_container_width=True)
         if submitted:
             if not selected_label:
                 st.error("Please select your name first.")
@@ -117,11 +359,15 @@ def _require_notice_admin_auth(service: AttendanceService) -> dict[str, Any] | N
         _render_auth_status(auth, "admin")
         return auth
 
-    st.subheader("Notice Pending Admin Login")
+    _notice_heading(
+        "Secure access",
+        "Notice Admin sign in",
+        "Admin access includes automatic distribution and manual reassignment.",
+    )
     with st.form("notice_pending_admin_login"):
         admin_name = st.text_input("Admin name", value="Admin")
         password = st.text_input("Admin password", type="password")
-        submitted = st.form_submit_button("Open Notice Pending", type="primary", use_container_width=True)
+        submitted = st.form_submit_button("Continue to Admin Workspace", type="primary", use_container_width=True)
         if submitted:
             if verify_password(password, service.get_admin_password_hash()):
                 st.session_state[session_key] = {
@@ -137,8 +383,8 @@ def _require_notice_admin_auth(service: AttendanceService) -> dict[str, Any] | N
 
 def _submission_display(reports: pd.DataFrame) -> pd.DataFrame:
     columns = [
-        "Report ID", "ACK Number", "Date", "Shift", "Submitted By",
-        "Helpline", "Remarks", "Submitted At",
+        "ACK Number", "Remarks", "Helpline", "Date", "Shift",
+        "Submitted By", "Submitted At",
     ]
     if reports.empty:
         return pd.DataFrame(columns=columns)
@@ -164,9 +410,9 @@ def _submission_display(reports: pd.DataFrame) -> pd.DataFrame:
 
 def _assignment_display(assignments: pd.DataFrame) -> pd.DataFrame:
     columns = [
-        "Assignment ID", "ACK Number", "Assigned Date", "Assigned To", "Status",
-        "Source Date", "Source Shift", "Submitted By", "Source Helpline",
-        "Source Remarks", "Employee Remarks", "Updated At", "Assigned By",
+        "ACK Number", "Source Remarks", "Employee Remarks", "Status",
+        "Assigned To", "Assigned Date", "Source Helpline", "Submitted By",
+        "Source Date", "Source Shift", "Updated At", "Assigned By",
     ]
     if assignments.empty:
         return pd.DataFrame(columns=columns)
@@ -220,13 +466,23 @@ def _render_employee_dashboard(service: AttendanceService, auth: dict[str, Any])
     employee_name = str(auth["name"])
     current_time = now_ist()
     shift_code, shift_name = classify_shift(current_time)
-    st.caption(
-        f"Notice employee: {employee_name} · {current_time.strftime('%d-%m-%Y %H:%M IST')} · "
-        f"{shift_code} - {shift_name}"
+    st.markdown(
+        f"""
+        <div class="notice-userbar">
+            <span class="notice-chip">Employee: {escape(employee_name)}</span>
+            <span class="notice-chip">{current_time.strftime('%d %b %Y, %H:%M IST')}</span>
+            <span class="notice-chip">Current shift: {shift_code} - {shift_name}</span>
+            <span class="notice-chip">Independent from attendance approval</span>
+        </div>
+        """,
+        unsafe_allow_html=True,
     )
-    st.info(
-        "This workflow is independent of attendance. You can submit and work here even if your "
-        "attendance login is missing, pending, accepted, or rejected."
+    _notice_flow(
+        [
+            ("Submit pending ACKs", "Choose one Helpline, then add every ACK with its remarks."),
+            ("Complete assigned work", "Open My Work and update each ACK assigned to you."),
+            ("Check your history", "Completed items are green; closed items are red."),
+        ]
     )
 
     all_assignments = service.list_pending_notice_assignments(
@@ -239,16 +495,20 @@ def _render_employee_dashboard(service: AttendanceService, auth: dict[str, Any])
     completed = all_assignments[all_assignments["status"] == "completed"].copy()
     closed = all_assignments[all_assignments["status"] == "closed"].copy()
     metric_columns = st.columns(4)
-    metric_columns[0].metric("Assigned To Do", len(assigned))
-    metric_columns[1].metric("Pending As Is", len(pending_as_is))
+    metric_columns[0].metric("Waiting for Me", len(assigned))
+    metric_columns[1].metric("Carry Forward", len(pending_as_is))
     metric_columns[2].metric("Completed", len(completed))
     metric_columns[3].metric("Closed", len(closed))
 
     submit_tab, work_tab, history_tab = st.tabs(
-        ["Submit End-of-Shift Pending", "My Assigned Work", "My History"]
+        ["1  Submit ACKs", "2  My Work", "3  Completed History"]
     )
     with submit_tab:
-        st.subheader("Pending Acknowledgement")
+        _notice_heading(
+            "Quick entry",
+            "Add pending ACKs",
+            "Select the Helpline once. After saving, only ACK Number and Remarks reset.",
+        )
         ack_input_key = f"notice_pending_ack_input_{employee_id}"
         remarks_input_key = f"notice_pending_remarks_input_{employee_id}"
         helpline_input_key = f"notice_pending_helpline_input_{employee_id}"
@@ -263,33 +523,28 @@ def _render_employee_dashboard(service: AttendanceService, auth: dict[str, Any])
         if success_message:
             st.success(success_message)
 
-        st.caption(
-            "Submit every pending ACK separately. The ACK number must contain exactly 14 digits; "
-            "remarks are required. Your selected Helpline stays in place while the ACK number "
-            "and remarks clear after every successful submission."
-        )
         with st.form("notice_employee_pending_submission"):
             form_col1, form_col2 = st.columns(2)
             with form_col1:
-                acknowledgement_number = st.text_input(
-                    "14-digit ACK Number",
-                    max_chars=14,
-                    placeholder="Enter exactly 14 digits",
-                    help="Numbers only. Example: 12345678901234",
-                    key=ack_input_key,
-                )
-            with form_col2:
                 helpline = st.selectbox(
-                    "Helpline",
+                    "1. Select Helpline",
                     options=list(HELPLINE_OPTIONS),
                     index=None,
                     placeholder="Select Helpline 1 to 16",
                     format_func=str.title,
                     key=helpline_input_key,
                 )
+            with form_col2:
+                acknowledgement_number = st.text_input(
+                    "2. Enter 14-digit ACK Number",
+                    max_chars=14,
+                    placeholder="Example: 12345678901234",
+                    help="Exactly 14 numbers; letters and duplicate ACKs are not accepted.",
+                    key=ack_input_key,
+                )
             remarks = st.text_area(
-                "Remarks *",
-                placeholder="Describe why this ACK is pending.",
+                "3. Add Remarks *",
+                placeholder="Why is this ACK pending? Add the useful details here.",
                 key=remarks_input_key,
             )
             submitted = st.form_submit_button(
@@ -299,7 +554,7 @@ def _render_employee_dashboard(service: AttendanceService, auth: dict[str, Any])
             )
             if submitted:
                 try:
-                    report_id = service.submit_pending_notice(
+                    service.submit_pending_notice(
                         outsource_user_id=employee_id,
                         acknowledgement_number=acknowledgement_number,
                         remarks=remarks,
@@ -310,7 +565,7 @@ def _render_employee_dashboard(service: AttendanceService, auth: dict[str, Any])
                     st.session_state[clear_entry_key] = True
                     st.session_state[success_message_key] = (
                         f"ACK {str(acknowledgement_number).strip()} saved under "
-                        f"{str(helpline).title()} (Report #{report_id}). "
+                        f"{str(helpline).title()}. "
                         "Enter the next ACK below; the Helpline is still selected."
                     )
                     st.rerun()
@@ -321,47 +576,68 @@ def _render_employee_dashboard(service: AttendanceService, auth: dict[str, Any])
         if submitted_this_session:
             st.caption(f"Submitted in this session: {submitted_this_session} ACK(s)")
 
-        st.markdown("#### My Date-wise Submissions")
+        _notice_heading(
+            "Saved entries",
+            "My recent ACK submissions",
+            "ACK Number and its Remarks are kept together for quick checking.",
+        )
         reports = service.list_pending_notice_submissions(
             outsource_user_id=employee_id,
             limit=100,
         )
-        st.dataframe(_submission_display(reports), use_container_width=True, hide_index=True)
+        _render_notice_table(
+            _submission_display(reports),
+            "You have not submitted any pending ACK yet.",
+        )
 
     with work_tab:
-        st.subheader("Assigned Notice Items")
-        st.caption("Update each work item separately. Pending As Is and Closed require remarks.")
-        st.dataframe(
-            _assignment_display(assigned),
-            use_container_width=True,
-            hide_index=True,
+        _notice_heading(
+            "Action required",
+            "ACKs assigned to me",
+            "Read the original remarks beside each ACK, then record the correct result.",
         )
-        if assigned.empty:
-            st.info("No assigned items are waiting for your update.")
-        else:
+        _render_notice_table(
+            _assignment_display(assigned),
+            "No assigned ACK is waiting for your update.",
+        )
+        if not assigned.empty:
             assignment_options = {
                 (
-                    f"Assignment #{int(row['id'])} · ACK {_assignment_ack_label(row)} · "
-                    f"Source {row['submission_date']} · {row['submitted_by_name']} · "
-                    f"{row['source_pc_name']}"
+                    f"ACK {_assignment_ack_label(row)} | Remarks: "
+                    f"{str(row.get('source_remarks') or '')[:80]}"
                 ): int(row["id"])
                 for _, row in assigned.iterrows()
             }
+            selected_assignment = st.selectbox(
+                "Choose an ACK to update",
+                options=list(assignment_options.keys()),
+                key="notice_employee_selected_assignment",
+            )
+            selected_assignment_id = assignment_options[selected_assignment]
+            selected_row = assigned[assigned["id"] == selected_assignment_id].iloc[0]
+            ack_detail, remark_detail = st.columns([0.32, 0.68])
+            with ack_detail:
+                with st.container(border=True):
+                    st.caption("ACK NUMBER")
+                    st.code(_assignment_ack_label(selected_row), language=None)
+            with remark_detail:
+                with st.container(border=True):
+                    st.caption("ORIGINAL REMARKS")
+                    st.write(str(selected_row.get("source_remarks") or "No source remarks."))
             with st.form("notice_employee_status_update"):
-                selected_assignment = st.selectbox(
-                    "Assigned item",
-                    options=list(assignment_options.keys()),
-                )
-                status_label = st.selectbox(
-                    "New status",
-                    options=["Completed", "Pending As Is", "Closed"],
-                )
-                status_remarks = st.text_area(
-                    "Remarks",
-                    placeholder="Required for Pending As Is and Closed; optional for Completed.",
-                )
+                status_col, remarks_col = st.columns([0.35, 0.65])
+                with status_col:
+                    status_label = st.selectbox(
+                        "Result",
+                        options=["Completed", "Pending As Is", "Closed"],
+                    )
+                with remarks_col:
+                    status_remarks = st.text_area(
+                        "My Remarks",
+                        placeholder="Required for Pending As Is and Closed; optional for Completed.",
+                    )
                 update_submitted = st.form_submit_button(
-                    "Save Item Status",
+                    "Save ACK Result",
                     type="primary",
                     use_container_width=True,
                 )
@@ -373,7 +649,7 @@ def _render_employee_dashboard(service: AttendanceService, auth: dict[str, Any])
                     }[status_label]
                     try:
                         service.update_pending_notice_assignment(
-                            assignment_id=assignment_options[selected_assignment],
+                            assignment_id=selected_assignment_id,
                             status=status_value,
                             actor_role="outsource",
                             actor_name=employee_name,
@@ -386,12 +662,15 @@ def _render_employee_dashboard(service: AttendanceService, auth: dict[str, Any])
                         st.error(str(exc))
 
         if not pending_as_is.empty:
-            st.markdown("#### Waiting for Carry-forward")
-            st.caption("These items will be included in the next day's assignment queue.")
-            st.dataframe(
-                _status_styler(_assignment_display(pending_as_is)),
-                use_container_width=True,
-                hide_index=True,
+            _notice_heading(
+                "Carry forward",
+                "Still pending",
+                "These ACKs will return to the next assignment queue.",
+            )
+            _render_notice_table(
+                _assignment_display(pending_as_is),
+                "No ACK is waiting for carry-forward.",
+                status_colors=True,
             )
 
     with history_tab:
@@ -400,11 +679,15 @@ def _render_employee_dashboard(service: AttendanceService, auth: dict[str, Any])
             handled = handled.sort_values(
                 by=["status_updated_at", "id"], ascending=[False, False]
             )
-        st.caption("Completed items are green. Closed items are red and still count as handled.")
-        st.dataframe(
-            _status_styler(_assignment_display(handled)),
-            use_container_width=True,
-            hide_index=True,
+        _notice_heading(
+            "Read-only history",
+            "Completed and closed ACKs",
+            "Completed rows are green. Closed rows are red. ACK Number stays beside the original remarks.",
+        )
+        _render_notice_table(
+            _assignment_display(handled),
+            "You have no completed or closed ACKs yet.",
+            status_colors=True,
         )
 
 
@@ -415,7 +698,7 @@ def _submission_progress(
     totals = service.get_pending_employee_totals(active=True)
     columns = [
         "Notice Employee", "Submitted", "ACKs Submitted", "ACK Numbers",
-        "Shift", "Helpline", "Remarks",
+        "Remarks", "Helpline", "Shift",
     ]
     if totals.empty:
         return pd.DataFrame(columns=columns)
@@ -436,15 +719,15 @@ def _submission_progress(
                     for value in employee_reports["acknowledgement_number"].fillna("").tolist()
                     if str(value).strip()
                 ) if not employee_reports.empty else "",
+                "Remarks": " | ".join(
+                    str(value) for value in employee_reports["remarks"].tolist()
+                ) if not employee_reports.empty else "",
                 "Shift": ", ".join(
                     f"{row['shift_code']} - {row['shift_name']}"
                     for _, row in employee_reports.iterrows()
                 ),
                 "Helpline": ", ".join(
                     str(value) for value in employee_reports["pc_name"].tolist()
-                ) if not employee_reports.empty else "",
-                "Remarks": " | ".join(
-                    str(value) for value in employee_reports["remarks"].tolist()
                 ) if not employee_reports.empty else "",
             }
         )
@@ -453,15 +736,15 @@ def _submission_progress(
 
 def _render_notice_metrics(metrics: dict[str, int]) -> None:
     first_row = st.columns(4)
-    first_row[0].metric("ACKs Submitted on Date", metrics["submitted_today"])
-    first_row[1].metric("Carried Forward", metrics["carry_forward"])
-    first_row[2].metric("Ready To Assign", metrics["ready_to_assign"])
-    first_row[3].metric("Assigned on Date", metrics["assigned_today"])
+    first_row[0].metric("New ACKs", metrics["submitted_today"])
+    first_row[1].metric("From Earlier Days", metrics["carry_forward"])
+    first_row[2].metric("Ready to Distribute", metrics["ready_to_assign"])
+    first_row[3].metric("Distributed Today", metrics["assigned_today"])
     second_row = st.columns(4)
-    second_row[0].metric("Employees Reported", metrics["reporters_today"])
-    second_row[1].metric("Total Outstanding", metrics["outstanding"])
-    second_row[2].metric("Completed", metrics["completed"])
-    second_row[3].metric("Closed", metrics["closed"])
+    second_row[0].metric("Employees Submitted", metrics["reporters_today"])
+    second_row[1].metric("All Open ACKs", metrics["outstanding"])
+    second_row[2].metric("Completed All Time", metrics["completed"])
+    second_row[3].metric("Closed All Time", metrics["closed"])
 
 
 def _employee_totals_display(totals: pd.DataFrame) -> pd.DataFrame:
@@ -489,30 +772,38 @@ def _render_auto_assignment(
     assignment_date: date,
 ) -> None:
     totals = service.get_pending_employee_totals(active=True)
-    st.subheader("Fair Automatic Assignment")
-    st.caption(
-        "Every selected Notice employee receives the equal base amount. Remaining items go first "
-        "to employees with the lowest lifetime Handled Total (Completed + Closed)."
+    _notice_heading(
+        "Automatic distribution",
+        "Choose the employees in the receiving shift",
+        "Select Notice employees only. The system calculates a fair split automatically.",
     )
-    st.dataframe(_employee_totals_display(totals), use_container_width=True, hide_index=True)
+    with st.expander("How fair distribution works", expanded=False):
+        st.write(
+            "Every selected employee receives the same base quantity. If ACKs remain, the extra "
+            "items go first to employees with the lowest lifetime Handled Total (Completed + Closed)."
+        )
+    st.markdown("##### Current workload balance")
+    _render_notice_table(
+        _employee_totals_display(totals),
+        "No active Notice employees are available for distribution.",
+    )
     if totals.empty:
-        st.warning("No active Notice employees are available for assignment.")
         return
     options = {
         (
-            f"{row['outsource_name']} · handled {int(row['handled_total'])} · "
+            f"{row['outsource_name']} | Handled {int(row['handled_total'])} | "
             f"open {int(row['open_count'])}"
         ): int(row["outsource_user_id"])
         for _, row in totals.iterrows()
     }
     selected_labels = st.multiselect(
-        "Notice employees in the receiving shift",
+        "1. Select receiving-shift employees",
         options=list(options.keys()),
         placeholder="Select only employees working in the other shift",
         key=f"notice_{actor_role}_auto_assignees",
     )
     if st.button(
-        "Assign Entire Ready Queue Fairly",
+        "2. Distribute All Ready ACKs",
         type="primary",
         use_container_width=True,
         key=f"notice_{actor_role}_auto_assign_button",
@@ -528,8 +819,9 @@ def _render_auto_assignment(
                 f"{name}: {count}" for name, count in result["allocations"].items()
             )
             st.success(
-                f"Batch #{result['batch_id']} assigned {result['total']} items "
-                f"({result['new_pending']} new + {result['carry_forward']} carried). {allocations}"
+                f"Distributed {result['total']} ACKs "
+                f"({result['new_pending']} new + {result['carry_forward']} carried forward). "
+                f"Allocation: {allocations}"
             )
             st.rerun()
         except ValueError as exc:
@@ -541,8 +833,11 @@ def _render_admin_manual_assignment(
     auth: dict[str, Any],
     assignment_date: date,
 ) -> None:
-    st.subheader("Admin Manual Assignment / Reassignment")
-    st.caption("Only admin can manually choose a work item and change its assigned employee.")
+    _notice_heading(
+        "Admin only",
+        "Manual assignment or reassignment",
+        "Choose one outstanding ACK and the Notice employee who should receive it.",
+    )
     items = service.list_pending_notice_items(status_filter="outstanding", limit=1000)
     totals = service.get_pending_employee_totals(active=True)
     if items.empty:
@@ -553,34 +848,34 @@ def _render_admin_manual_assignment(
         return
     item_options = {
         (
-            f"ACK {_assignment_ack_label(row)} · "
-            f"{STATUS_LABELS.get(str(row['status']), row['status'])} · "
-            f"source {row['submission_date']} · {row['submitted_by_name']} · "
-            f"current {row.get('assignee_name') or 'Unassigned'}"
+            f"ACK {_assignment_ack_label(row)} | Remarks: "
+            f"{str(row.get('source_remarks') or '')[:65]} | "
+            f"{STATUS_LABELS.get(str(row['status']), row['status'])} | "
+            f"Current: {row.get('assignee_name') or 'Unassigned'}"
         ): int(row["item_id"])
         for _, row in items.iterrows()
     }
     user_options = {
-        f"{row['outsource_name']} · handled {int(row['handled_total'])}": int(row["outsource_user_id"])
+        f"{row['outsource_name']} | Handled {int(row['handled_total'])}": int(row["outsource_user_id"])
         for _, row in totals.iterrows()
     }
     with st.form("notice_admin_manual_assignment"):
-        selected_item = st.selectbox("Outstanding work item", options=list(item_options.keys()))
-        selected_user = st.selectbox("Assign to Notice employee", options=list(user_options.keys()))
+        selected_item = st.selectbox("1. Outstanding ACK and Remarks", options=list(item_options.keys()))
+        selected_user = st.selectbox("2. Assign to Notice employee", options=list(user_options.keys()))
         submitted = st.form_submit_button(
-            "Save Manual Assignment",
+            "Save Assignment Change",
             type="primary",
             use_container_width=True,
         )
         if submitted:
             try:
-                assignment_id = service.admin_assign_pending_notice_item(
+                service.admin_assign_pending_notice_item(
                     item_id=item_options[selected_item],
                     assignee_user_id=user_options[selected_user],
                     actor_name=auth["name"],
                     assignment_date=assignment_date,
                 )
-                st.success(f"Manual assignment saved. Assignment ID: {assignment_id}")
+                st.success("Manual assignment saved successfully.")
                 st.rerun()
             except ValueError as exc:
                 st.error(str(exc))
@@ -591,32 +886,58 @@ def _render_management_dashboard(
     auth: dict[str, Any],
     actor_role: str,
 ) -> None:
-    st.caption(f"{actor_role.title()}: {auth['name']}")
-    selected_date = st.date_input(
-        "Pending dashboard date",
-        value=now_ist().date(),
-        format="DD-MM-YYYY",
-        key=f"notice_{actor_role}_dashboard_date",
+    identity_col, date_col = st.columns([0.68, 0.32])
+    with identity_col:
+        st.markdown(
+            f"""
+            <div class="notice-userbar">
+                <span class="notice-chip">{actor_role.title()}: {escape(str(auth['name']))}</span>
+                <span class="notice-chip">Notice department only</span>
+                <span class="notice-chip">Calling employees excluded</span>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+    with date_col:
+        selected_date = st.date_input(
+            "Working date",
+            value=now_ist().date(),
+            format="DD-MM-YYYY",
+            key=f"notice_{actor_role}_dashboard_date",
+        )
+    _notice_flow(
+        [
+            ("Review submissions", "Confirm who submitted and read each ACK beside its remarks."),
+            ("Distribute work", "Select the employees in the receiving shift and distribute fairly."),
+            ("Track outcomes", "Monitor open, completed, closed, and carried-forward ACKs."),
+        ]
     )
     metrics = service.get_pending_notice_metrics(selected_date)
     _render_notice_metrics(metrics)
 
     reports_tab, assign_tab, status_tab = st.tabs(
-        ["Shift Submissions", "Assign Pending", "Work Status"]
+        ["1  Review Submissions", "2  Distribute ACKs", "3  Track Results"]
     )
     with reports_tab:
         reports = service.list_pending_notice_submissions(submission_date=selected_date)
-        st.subheader("Notice Employee Submission Progress")
-        st.caption(
-            "Calling employees are excluded. Review this list before assigning the combined queue."
+        _notice_heading(
+            "Submission check",
+            "Who has submitted?",
+            "Use this summary to confirm Notice employees before distributing the ready queue.",
         )
-        st.dataframe(
+        _render_notice_table(
             _submission_progress(service, reports),
-            use_container_width=True,
-            hide_index=True,
+            "No active Notice employees are available.",
         )
-        st.markdown("#### Submitted Pending Details")
-        st.dataframe(_submission_display(reports), use_container_width=True, hide_index=True)
+        _notice_heading(
+            "ACK details",
+            "Submitted ACKs and remarks",
+            "ACK Number is immediately followed by its Remarks in this table.",
+        )
+        _render_notice_table(
+            _submission_display(reports),
+            "No ACK was submitted for this date.",
+        )
 
     with assign_tab:
         _render_auto_assignment(
@@ -638,35 +959,51 @@ def _render_management_dashboard(
             status_filter="handled",
             current_only=True,
         )
-        st.subheader("Open / Pending As Is")
-        st.dataframe(
-            _status_styler(_assignment_display(open_assignments)),
-            use_container_width=True,
-            hide_index=True,
+        _notice_heading(
+            "Needs attention",
+            "Open and carried-forward ACKs",
+            "ACK Number and original Remarks stay together. Pending As Is rows are amber.",
         )
-        st.markdown("#### Completed / Closed")
-        st.caption("Completed is green. Closed is red. Both count toward lifetime handled work.")
-        st.dataframe(
-            _status_styler(_assignment_display(handled_assignments)),
-            use_container_width=True,
-            hide_index=True,
+        _render_notice_table(
+            _assignment_display(open_assignments),
+            "There are no open assigned ACKs.",
+            status_colors=True,
+        )
+        _notice_heading(
+            "Handled work",
+            "Completed and closed ACKs",
+            "Completed rows are green. Closed rows are red. Both count toward handled totals.",
+        )
+        _render_notice_table(
+            _assignment_display(handled_assignments),
+            "No completed or closed ACKs are available.",
+            status_colors=True,
         )
 
 
 def render_notice_pending_page() -> None:
     """Render the Notice-only pending workflow as a standalone app route."""
+    _render_notice_theme()
     service = get_attendance_service()
-    st.title("Notice Pending")
-    st.caption("End-of-shift pending submission, fair assignment, carry-forward, and closure tracking.")
-    st.caption(getattr(service, "storage_label", "Shared storage ready"))
+    st.markdown(
+        """
+        <div class="notice-hero">
+            <div class="notice-kicker">Notice Department Workspace</div>
+            <h1>Pending ACK Desk</h1>
+            <p>Submit pending ACKs, distribute work fairly across shifts, and track every result in one clear workflow.</p>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
 
     portal = st.radio(
-        "Open Notice Pending as",
+        "Choose your workspace",
         options=NOTICE_ROLES,
+        format_func=lambda value: NOTICE_ROLE_LABELS[value],
         horizontal=True,
         key="notice_pending_portal",
     )
-    st.markdown("---")
+    st.caption(getattr(service, "storage_label", "Shared storage ready"))
 
     if portal == "Employee":
         auth = _require_notice_user_auth(service, "outsource")
