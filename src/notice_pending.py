@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import sys
 from datetime import date
 from typing import Any
 
@@ -11,6 +10,7 @@ import streamlit as st
 
 from src.outsource_attendance import (
     ADMIN_PASSWORD_ENV_VAR,
+    HELPLINE_OPTIONS,
     AttendanceService,
     SHIFT_LABELS,
     _auth_key,
@@ -20,7 +20,6 @@ from src.outsource_attendance import (
     _render_auth_status,
     classify_shift,
     get_attendance_service,
-    get_local_pc_name,
     now_ist,
     verify_password,
 )
@@ -139,7 +138,7 @@ def _require_notice_admin_auth(service: AttendanceService) -> dict[str, Any] | N
 def _submission_display(reports: pd.DataFrame) -> pd.DataFrame:
     columns = [
         "Report ID", "ACK Number", "Date", "Shift", "Submitted By",
-        "PC Name", "Remarks", "Submitted At",
+        "Helpline", "Remarks", "Submitted At",
     ]
     if reports.empty:
         return pd.DataFrame(columns=columns)
@@ -155,7 +154,7 @@ def _submission_display(reports: pd.DataFrame) -> pd.DataFrame:
             "id": "Report ID",
             "submission_date": "Date",
             "outsource_name": "Submitted By",
-            "pc_name": "PC Name",
+            "pc_name": "Helpline",
             "remarks": "Remarks",
             "created_at": "Submitted At",
         }
@@ -166,7 +165,7 @@ def _submission_display(reports: pd.DataFrame) -> pd.DataFrame:
 def _assignment_display(assignments: pd.DataFrame) -> pd.DataFrame:
     columns = [
         "Assignment ID", "ACK Number", "Assigned Date", "Assigned To", "Status",
-        "Source Date", "Source Shift", "Submitted By", "Source PC",
+        "Source Date", "Source Shift", "Submitted By", "Source Helpline",
         "Source Remarks", "Employee Remarks", "Updated At", "Assigned By",
     ]
     if assignments.empty:
@@ -187,7 +186,7 @@ def _assignment_display(assignments: pd.DataFrame) -> pd.DataFrame:
             "status": "Status",
             "submission_date": "Source Date",
             "submitted_by_name": "Submitted By",
-            "source_pc_name": "Source PC",
+            "source_pc_name": "Source Helpline",
             "source_remarks": "Source Remarks",
             "remarks": "Employee Remarks",
             "status_updated_at": "Updated At",
@@ -221,8 +220,6 @@ def _render_employee_dashboard(service: AttendanceService, auth: dict[str, Any])
     employee_name = str(auth["name"])
     current_time = now_ist()
     shift_code, shift_name = classify_shift(current_time)
-    detected_pc_name = get_local_pc_name() if getattr(sys, "frozen", False) else ""
-
     st.caption(
         f"Notice employee: {employee_name} · {current_time.strftime('%d-%m-%Y %H:%M IST')} · "
         f"{shift_code} - {shift_name}"
@@ -266,10 +263,12 @@ def _render_employee_dashboard(service: AttendanceService, auth: dict[str, Any])
                     help="Numbers only. Example: 12345678901234",
                 )
             with form_col2:
-                pc_name = st.text_input(
-                    "PC Name",
-                    value=detected_pc_name,
-                    placeholder="Enter your PC name",
+                helpline = st.selectbox(
+                    "Helpline",
+                    options=list(HELPLINE_OPTIONS),
+                    index=None,
+                    placeholder="Select Helpline 1 to 16",
+                    format_func=str.title,
                 )
             remarks = st.text_area(
                 "Remarks *",
@@ -286,7 +285,7 @@ def _render_employee_dashboard(service: AttendanceService, auth: dict[str, Any])
                         outsource_user_id=employee_id,
                         acknowledgement_number=acknowledgement_number,
                         remarks=remarks,
-                        pc_name=pc_name,
+                        pc_name=helpline,
                     )
                     st.success(f"Pending acknowledgement submitted. Report ID: {report_id}")
                     st.rerun()
@@ -315,7 +314,7 @@ def _render_employee_dashboard(service: AttendanceService, auth: dict[str, Any])
                 (
                     f"Assignment #{int(row['id'])} · ACK {_assignment_ack_label(row)} · "
                     f"Source {row['submission_date']} · {row['submitted_by_name']} · "
-                    f"PC {row['source_pc_name']}"
+                    f"{row['source_pc_name']}"
                 ): int(row["id"])
                 for _, row in assigned.iterrows()
             }
@@ -387,7 +386,7 @@ def _submission_progress(
     totals = service.get_pending_employee_totals(active=True)
     columns = [
         "Notice Employee", "Submitted", "ACKs Submitted", "ACK Numbers",
-        "Shift", "PC Name", "Remarks",
+        "Shift", "Helpline", "Remarks",
     ]
     if totals.empty:
         return pd.DataFrame(columns=columns)
@@ -412,7 +411,7 @@ def _submission_progress(
                     f"{row['shift_code']} - {row['shift_name']}"
                     for _, row in employee_reports.iterrows()
                 ),
-                "PC Name": ", ".join(
+                "Helpline": ", ".join(
                     str(value) for value in employee_reports["pc_name"].tolist()
                 ) if not employee_reports.empty else "",
                 "Remarks": " | ".join(

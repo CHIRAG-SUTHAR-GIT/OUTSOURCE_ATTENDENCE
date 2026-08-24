@@ -47,6 +47,7 @@ VALID_DECISIONS = {"accepted", "rejected"}
 NOTICE_DEPARTMENT = "Notice"
 VALID_PENDING_STATUSES = {"assigned", "pending", "completed", "closed", "superseded"}
 PENDING_EMPLOYEE_STATUSES = {"completed", "pending", "closed"}
+HELPLINE_OPTIONS = tuple(f"HELPLINE {number}" for number in range(1, 17))
 ALREADY_LOGGED_IN_TODAY_MESSAGE = (
     "You have already submitted your login for today. "
     "Only one login is allowed per day."
@@ -158,6 +159,13 @@ def _clean_acknowledgement_number(value: Any) -> str:
     if len(acknowledgement_number) != 14 or not acknowledgement_number.isdigit():
         raise ValueError("ACK number must contain exactly 14 digits.")
     return acknowledgement_number
+
+
+def _clean_helpline(value: Any) -> str:
+    helpline = _clean_pc_name(str(value or ""))
+    if helpline not in HELPLINE_OPTIONS:
+        raise ValueError("Select a Helpline number from 1 to 16.")
+    return helpline
 
 
 def _clean_mobile(value: str) -> str:
@@ -1383,11 +1391,9 @@ class AttendanceService:
         """Save one 14-digit pending ACK as one Notice work item."""
         clean_acknowledgement_number = _clean_acknowledgement_number(acknowledgement_number)
         clean_remarks = str(remarks or "").strip()
-        clean_pc = _clean_pc_name(pc_name)
+        clean_pc = _clean_helpline(pc_name)
         if not clean_remarks:
             raise ValueError("Remarks are required for the pending acknowledgement.")
-        if not clean_pc:
-            raise ValueError("PC name is required.")
 
         submitted_time = _coerce_ist(submitted_at)
         shift_code, shift_name = classify_shift(submitted_time)
@@ -1451,7 +1457,7 @@ class AttendanceService:
                 user_id=int(user["id"]),
                 details=(
                     f"Pending ACK {clean_acknowledgement_number}, report #{submission_id}, "
-                    f"shift {shift_code}, PC {clean_pc}. Remarks: {clean_remarks}"
+                    f"shift {shift_code}, Helpline {clean_pc}. Remarks: {clean_remarks}"
                 ),
             )
             return submission_id
@@ -3525,11 +3531,9 @@ class MongoAttendanceService(AttendanceService):
     ) -> int:
         clean_acknowledgement_number = _clean_acknowledgement_number(acknowledgement_number)
         clean_remarks = str(remarks or "").strip()
-        clean_pc = _clean_pc_name(pc_name)
+        clean_pc = _clean_helpline(pc_name)
         if not clean_remarks:
             raise ValueError("Remarks are required for the pending acknowledgement.")
-        if not clean_pc:
-            raise ValueError("PC name is required.")
         user = self.users.find_one(
             {"id": int(outsource_user_id), "role": "outsource", "active": True}
         )
@@ -3589,7 +3593,7 @@ class MongoAttendanceService(AttendanceService):
             user_id=int(user["id"]),
             details=(
                 f"Pending ACK {clean_acknowledgement_number}, report #{submission_id}, "
-                f"shift {shift_code}, PC {clean_pc}. Remarks: {clean_remarks}"
+                f"shift {shift_code}, Helpline {clean_pc}. Remarks: {clean_remarks}"
             ),
         )
         return submission_id

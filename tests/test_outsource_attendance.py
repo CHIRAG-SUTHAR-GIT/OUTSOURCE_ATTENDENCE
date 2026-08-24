@@ -61,7 +61,7 @@ def _submit_notice_acks(
     submitted_at,
     *,
     start=1,
-    pc_name="notice-pc",
+    pc_name="HELPLINE 1",
     remarks="Pending ACK.",
 ):
     report_ids = []
@@ -700,7 +700,7 @@ def test_notice_pending_is_notice_only_and_independent_of_attendance(tmp_path):
         datetime(2026, 8, 24, 20, 0, tzinfo=IST),
         start=100,
         remarks="Notice acknowledgement remains pending.",
-        pc_name="notice-pc-01",
+        pc_name="HELPLINE 1",
     )
 
     reports = service.list_pending_notice_submissions(outsource_user_id=notice_id)
@@ -711,7 +711,7 @@ def test_notice_pending_is_notice_only_and_independent_of_attendance(tmp_path):
         "00000000000101",
         "00000000000102",
     }
-    assert reports.iloc[0]["pc_name"] == "NOTICE-PC-01"
+    assert reports.iloc[0]["pc_name"] == "HELPLINE 1"
     assert service.list_entries(outsource_user_id=notice_id).empty
 
     with pytest.raises(ValueError, match="only to active Notice employees"):
@@ -719,7 +719,7 @@ def test_notice_pending_is_notice_only_and_independent_of_attendance(tmp_path):
             calling_id,
             acknowledgement_number="00000000000200",
             remarks="Should be blocked.",
-            pc_name="calling-pc",
+            pc_name="HELPLINE 2",
             submitted_at=datetime(2026, 8, 24, 20, 0, tzinfo=IST),
         )
 
@@ -728,7 +728,7 @@ def test_notice_pending_is_notice_only_and_independent_of_attendance(tmp_path):
             notice_id,
             acknowledgement_number="00000000000201",
             remarks="",
-            pc_name="notice-pc-01",
+            pc_name="HELPLINE 1",
             submitted_at=datetime(2026, 8, 25, 20, 0, tzinfo=IST),
         )
 
@@ -737,7 +737,7 @@ def test_notice_pending_is_notice_only_and_independent_of_attendance(tmp_path):
             notice_id,
             acknowledgement_number="1234567890123",
             remarks="Invalid short ACK.",
-            pc_name="notice-pc-01",
+            pc_name="HELPLINE 1",
             submitted_at=datetime(2026, 8, 25, 20, 0, tzinfo=IST),
         )
 
@@ -746,7 +746,16 @@ def test_notice_pending_is_notice_only_and_independent_of_attendance(tmp_path):
             notice_id,
             acknowledgement_number="00000000000100",
             remarks="Duplicate ACK.",
-            pc_name="notice-pc-01",
+            pc_name="HELPLINE 1",
+            submitted_at=datetime(2026, 8, 25, 20, 0, tzinfo=IST),
+        )
+
+    with pytest.raises(ValueError, match="Helpline number from 1 to 16"):
+        service.submit_pending_notice(
+            notice_id,
+            acknowledgement_number="00000000000202",
+            remarks="Invalid Helpline.",
+            pc_name="HELPLINE 17",
             submitted_at=datetime(2026, 8, 25, 20, 0, tzinfo=IST),
         )
 
@@ -850,7 +859,7 @@ def test_notice_pending_remainder_goes_to_lowest_historical_totals(tmp_path):
         9,
         datetime(2026, 8, 23, 20, 0, tzinfo=IST),
         start=3000,
-        pc_name="history-pc",
+        pc_name="HELPLINE 3",
         remarks="Historical ACK.",
     )
     service.auto_assign_pending_notice(
@@ -914,7 +923,7 @@ def test_notice_pending_remainder_goes_to_lowest_historical_totals(tmp_path):
         8,
         datetime(2026, 8, 24, 20, 0, tzinfo=IST),
         start=4000,
-        pc_name="fair-pc",
+        pc_name="HELPLINE 4",
         remarks="New ACK for fairness check.",
     )
     result = service.auto_assign_pending_notice(
@@ -957,7 +966,7 @@ def test_notice_assignment_status_remarks_and_admin_manual_reassignment(tmp_path
         2,
         datetime(2026, 8, 24, 20, 0, tzinfo=IST),
         start=5000,
-        pc_name="pc-one",
+        pc_name="HELPLINE 5",
         remarks="Pending ACK.",
     )
     service.auto_assign_pending_notice(
@@ -1039,14 +1048,14 @@ def test_old_pending_count_schema_migrates_to_multiple_unique_ack_numbers(tmp_pa
         user_id,
         acknowledgement_number="11111111111111",
         remarks="First migrated ACK.",
-        pc_name="migration-pc",
+        pc_name="HELPLINE 6",
         submitted_at=submitted_at,
     )
     second_id = service.submit_pending_notice(
         user_id,
         acknowledgement_number="22222222222222",
         remarks="Second migrated ACK in the same shift.",
-        pc_name="migration-pc",
+        pc_name="HELPLINE 6",
         submitted_at=submitted_at,
     )
 
