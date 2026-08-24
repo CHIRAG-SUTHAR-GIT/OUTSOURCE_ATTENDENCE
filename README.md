@@ -73,6 +73,16 @@ the SQLite fallback.
 - `Outsource Login`: outsource user selects name, verifies mobile number, and submits login with the PC name captured automatically.
 - `Observer Desk`: observer accepts or rejects pending entries.
 - `Admin Panel`: admin creates users, overrides decisions, views attendance, sees captured IP address, and exports Excel.
+- `Notice Pending`: a separate Notice-only workflow for end-of-shift pending acknowledgement, fair assignment, carry-forward, and employee completion/closure updates. It shares users and storage with attendance but does not depend on attendance submission or approval status.
+
+## Notice Pending Workflow
+
+- Notice employees submit a pending count, PC name, and required remarks once per date and shift. A zero-count acknowledgement is allowed.
+- Observers and admins see date-wise submissions and PC names, then select only Notice employees for fair automatic assignment.
+- Each employee receives an equal base amount. Remainder items go first to selected employees with the lowest lifetime handled total (Completed + Closed).
+- Employees update each assigned item to Completed, Pending As Is, or Closed. Remarks are required for Pending As Is and Closed.
+- Pending As Is items carry into the next day's queue. Completed items display in green and Closed items in red.
+- Only admin can manually assign or reassign an individual outstanding item.
 
 ## Attendance Percentage
 

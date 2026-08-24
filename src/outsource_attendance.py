@@ -5,6 +5,7 @@ from __future__ import annotations
 import calendar
 import hashlib
 import hmac
+import json
 import os
 import socket
 import sqlite3
@@ -43,6 +44,9 @@ WINDOWS_APP_DATA_DIR = "OutsourceAttendance"
 ATTENDANCE_PERCENT_BASE_DAYS = 26
 VALID_USER_ROLES = {"observer", "outsource"}
 VALID_DECISIONS = {"accepted", "rejected"}
+NOTICE_DEPARTMENT = "Notice"
+VALID_PENDING_STATUSES = {"assigned", "pending", "completed", "closed", "superseded"}
+PENDING_EMPLOYEE_STATUSES = {"completed", "pending", "closed"}
 ALREADY_LOGGED_IN_TODAY_MESSAGE = (
     "You have already submitted your login for today. "
     "Only one login is allowed per day."
@@ -143,6 +147,23 @@ def _clean_department(value: Any) -> str:
     if text in {"C", "CALLING"}:
         return "Calling"
     return _clean_text(value)
+
+
+def _is_notice_department(value: Any) -> bool:
+    return _clean_department(value) == NOTICE_DEPARTMENT
+
+
+def _clean_positive_count(value: Any, *, allow_zero: bool = False) -> int:
+    try:
+        count = int(value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("Pending count must be a whole number.") from exc
+    minimum = 0 if allow_zero else 1
+    if count < minimum:
+        if allow_zero:
+            raise ValueError("Pending count cannot be negative.")
+        raise ValueError("Pending count must be at least 1.")
+    return count
 
 
 def _clean_mobile(value: str) -> str:
@@ -505,6 +526,89 @@ class AttendanceService:
                 CREATE INDEX IF NOT EXISTS idx_att_cl_date
                 ON cl_entries(cl_date);
 
+                CREATE TABLE IF NOT EXISTS pending_notice_submissions (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    outsource_user_id INTEGER NOT NULL,
+                    outsource_name TEXT NOT NULL,
+                    pc_name TEXT NOT NULL,
+                    submission_date TEXT NOT NULL,
+                    shift_code TEXT NOT NULL,
+                    shift_name TEXT NOT NULL,
+                    pending_count INTEGER NOT NULL CHECK (pending_count >= 0),
+                    remarks TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    FOREIGN KEY(outsource_user_id) REFERENCES users(id)
+                );
+
+                CREATE UNIQUE INDEX IF NOT EXISTS idx_pending_notice_submission_once
+                ON pending_notice_submissions(outsource_user_id, submission_date, shift_code);
+
+                CREATE INDEX IF NOT EXISTS idx_pending_notice_submission_date_shift
+                ON pending_notice_submissions(submission_date, shift_code, created_at DESC);
+
+                CREATE TABLE IF NOT EXISTS pending_notice_items (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    submission_id INTEGER NOT NULL,
+                    item_number INTEGER NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'unassigned' CHECK (
+                        status IN ('unassigned', 'assigned', 'pending', 'completed', 'closed')
+                    ),
+                    current_assignment_id INTEGER,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    FOREIGN KEY(submission_id) REFERENCES pending_notice_submissions(id)
+                );
+
+                CREATE UNIQUE INDEX IF NOT EXISTS idx_pending_notice_item_number
+                ON pending_notice_items(submission_id, item_number);
+
+                CREATE INDEX IF NOT EXISTS idx_pending_notice_item_status
+                ON pending_notice_items(status, id);
+
+                CREATE TABLE IF NOT EXISTS pending_notice_batches (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    assignment_date TEXT NOT NULL,
+                    new_pending_count INTEGER NOT NULL,
+                    carry_forward_count INTEGER NOT NULL,
+                    total_count INTEGER NOT NULL,
+                    selected_employee_ids TEXT NOT NULL,
+                    selected_employee_names TEXT NOT NULL,
+                    assigned_by_role TEXT NOT NULL,
+                    assigned_by TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_pending_notice_batch_date
+                ON pending_notice_batches(assignment_date, id DESC);
+
+                CREATE TABLE IF NOT EXISTS pending_notice_assignments (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    batch_id INTEGER,
+                    item_id INTEGER NOT NULL,
+                    assignee_user_id INTEGER NOT NULL,
+                    assignee_name TEXT NOT NULL,
+                    assignment_date TEXT NOT NULL,
+                    assigned_by_role TEXT NOT NULL,
+                    assigned_by TEXT NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'assigned' CHECK (
+                        status IN ('assigned', 'pending', 'completed', 'closed', 'superseded')
+                    ),
+                    remarks TEXT,
+                    status_updated_at TEXT,
+                    status_updated_by TEXT,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    FOREIGN KEY(batch_id) REFERENCES pending_notice_batches(id),
+                    FOREIGN KEY(item_id) REFERENCES pending_notice_items(id),
+                    FOREIGN KEY(assignee_user_id) REFERENCES users(id)
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_pending_notice_assignment_assignee_status
+                ON pending_notice_assignments(assignee_user_id, status, assignment_date);
+
+                CREATE INDEX IF NOT EXISTS idx_pending_notice_assignment_item
+                ON pending_notice_assignments(item_id, id DESC);
+
                 CREATE TABLE IF NOT EXISTS audit_log (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     event_type TEXT NOT NULL,
@@ -564,11 +668,19 @@ class AttendanceService:
         """Remove all attendance data and reset local integer IDs."""
         with self._connect() as conn:
             conn.execute("DELETE FROM audit_log")
+            conn.execute("DELETE FROM pending_notice_assignments")
+            conn.execute("DELETE FROM pending_notice_batches")
+            conn.execute("DELETE FROM pending_notice_items")
+            conn.execute("DELETE FROM pending_notice_submissions")
             conn.execute("DELETE FROM cl_entries")
             conn.execute("DELETE FROM login_entries")
             conn.execute("DELETE FROM users")
             conn.execute(
-                "DELETE FROM sqlite_sequence WHERE name IN ('audit_log', 'cl_entries', 'login_entries', 'users')"
+                """DELETE FROM sqlite_sequence WHERE name IN (
+                    'audit_log', 'pending_notice_assignments', 'pending_notice_batches',
+                    'pending_notice_items', 'pending_notice_submissions',
+                    'cl_entries', 'login_entries', 'users'
+                )"""
             )
 
     def _log_event(
@@ -902,6 +1014,7 @@ class AttendanceService:
                 "mobile": row["mobile"] or "",
                 "role": row["role"],
                 "designation": row["designation"] or row["department"] or "",
+                "department": row["department"] or row["designation"] or "",
             }
 
     def authenticate_outsource_user(
@@ -940,6 +1053,7 @@ class AttendanceService:
                 "mobile": row["mobile"] or "",
                 "role": row["role"],
                 "designation": row["designation"] or row["department"] or "",
+                "department": row["department"] or row["designation"] or "",
             }
 
     def submit_login(
@@ -1244,6 +1358,657 @@ class AttendanceService:
             "accepted": len(accept_ids),
             "rejected": len(reject_ids),
         }
+
+    def submit_pending_notice(
+        self,
+        outsource_user_id: int,
+        pending_count: int,
+        remarks: str,
+        pc_name: str,
+        submitted_at: datetime | None = None,
+    ) -> int:
+        """Save one end-of-shift pending acknowledgement for a Notice employee."""
+        clean_count = _clean_positive_count(pending_count, allow_zero=True)
+        clean_remarks = str(remarks or "").strip()
+        clean_pc = _clean_pc_name(pc_name)
+        if not clean_remarks:
+            raise ValueError("Remarks are required for the pending acknowledgement.")
+        if not clean_pc:
+            raise ValueError("PC name is required.")
+
+        submitted_time = _coerce_ist(submitted_at)
+        shift_code, shift_name = classify_shift(submitted_time)
+        timestamp = _timestamp()
+        with self._connect() as conn:
+            user = conn.execute(
+                """
+                SELECT id, name, department, designation
+                FROM users
+                WHERE id = ? AND role = 'outsource' AND active = 1
+                """,
+                (int(outsource_user_id),),
+            ).fetchone()
+            if user is None or not _is_notice_department(
+                user["department"] or user["designation"]
+            ):
+                raise ValueError("Pending acknowledgements are available only to active Notice employees.")
+
+            try:
+                cursor = conn.execute(
+                    """
+                    INSERT INTO pending_notice_submissions (
+                        outsource_user_id, outsource_name, pc_name, submission_date,
+                        shift_code, shift_name, pending_count, remarks, created_at
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        int(user["id"]),
+                        user["name"],
+                        clean_pc,
+                        submitted_time.date().isoformat(),
+                        shift_code,
+                        shift_name,
+                        clean_count,
+                        clean_remarks,
+                        timestamp,
+                    ),
+                )
+            except sqlite3.IntegrityError as exc:
+                raise ValueError(
+                    "You have already submitted a pending acknowledgement for this date and shift."
+                ) from exc
+
+            submission_id = int(cursor.lastrowid)
+            if clean_count:
+                conn.executemany(
+                    """
+                    INSERT INTO pending_notice_items (
+                        submission_id, item_number, status, created_at, updated_at
+                    )
+                    VALUES (?, ?, 'unassigned', ?, ?)
+                    """,
+                    [
+                        (submission_id, item_number, timestamp, timestamp)
+                        for item_number in range(1, clean_count + 1)
+                    ],
+                )
+            self._log_event(
+                conn,
+                "pending_notice_submitted",
+                actor_role="outsource",
+                actor_name=user["name"],
+                user_id=int(user["id"]),
+                details=(
+                    f"Pending acknowledgement #{submission_id}: {clean_count} item(s), "
+                    f"shift {shift_code}, PC {clean_pc}. Remarks: {clean_remarks}"
+                ),
+            )
+            return submission_id
+
+    def list_pending_notice_submissions(
+        self,
+        submission_date: Any | None = None,
+        shift_code: str | None = None,
+        outsource_user_id: int | None = None,
+        limit: int | None = None,
+    ) -> pd.DataFrame:
+        clauses: list[str] = []
+        params: list[Any] = []
+        if submission_date is not None:
+            clauses.append("s.submission_date = ?")
+            params.append(_clean_required_iso_date(submission_date, "Submission date"))
+        if shift_code:
+            clauses.append("s.shift_code = ?")
+            params.append(str(shift_code).strip().upper())
+        if outsource_user_id:
+            clauses.append("s.outsource_user_id = ?")
+            params.append(int(outsource_user_id))
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        limit_clause = ""
+        if limit is not None:
+            limit_clause = "LIMIT ?"
+            params.append(max(int(limit), 0))
+        with self._connect() as conn:
+            df = pd.read_sql_query(
+                f"""
+                SELECT
+                    s.id, s.outsource_user_id, s.outsource_name,
+                    COALESCE(u.active, 0) AS outsource_active,
+                    s.pc_name, s.submission_date, s.shift_code, s.shift_name,
+                    s.pending_count, s.remarks, s.created_at
+                FROM pending_notice_submissions s
+                LEFT JOIN users u ON u.id = s.outsource_user_id
+                {where}
+                ORDER BY s.submission_date DESC, s.created_at DESC, s.id DESC
+                {limit_clause}
+                """,
+                conn,
+                params=params,
+            )
+        if not df.empty:
+            df["outsource_active"] = df["outsource_active"].astype(bool)
+        return df.reset_index(drop=True)
+
+    def get_pending_notice_metrics(self, as_of_date: Any | None = None) -> dict[str, int]:
+        clean_date = _clean_required_iso_date(as_of_date or now_ist().date(), "Dashboard date")
+        with self._connect() as conn:
+            reports = conn.execute(
+                """
+                SELECT COUNT(*) AS reports,
+                       COUNT(DISTINCT outsource_user_id) AS reporters,
+                       COALESCE(SUM(pending_count), 0) AS submitted
+                FROM pending_notice_submissions
+                WHERE submission_date = ?
+                """,
+                (clean_date,),
+            ).fetchone()
+            queue = conn.execute(
+                """
+                SELECT
+                    COALESCE(SUM(CASE
+                        WHEN i.status = 'unassigned' AND s.submission_date = ? THEN 1 ELSE 0
+                    END), 0) AS new_pending,
+                    COALESCE(SUM(CASE
+                        WHEN i.status = 'unassigned' AND s.submission_date < ? THEN 1
+                        WHEN i.status IN ('assigned', 'pending') AND a.assignment_date < ? THEN 1
+                        ELSE 0
+                    END), 0) AS carry_forward,
+                    COALESCE(SUM(CASE
+                        WHEN i.status IN ('assigned', 'pending') AND a.assignment_date = ? THEN 1
+                        ELSE 0
+                    END), 0) AS assigned_today,
+                    COALESCE(SUM(CASE WHEN i.status = 'completed' THEN 1 ELSE 0 END), 0) AS completed,
+                    COALESCE(SUM(CASE WHEN i.status = 'closed' THEN 1 ELSE 0 END), 0) AS closed,
+                    COALESCE(SUM(CASE
+                        WHEN i.status IN ('unassigned', 'assigned', 'pending') THEN 1 ELSE 0
+                    END), 0) AS outstanding
+                FROM pending_notice_items i
+                JOIN pending_notice_submissions s ON s.id = i.submission_id
+                LEFT JOIN pending_notice_assignments a ON a.id = i.current_assignment_id
+                WHERE s.submission_date <= ?
+                """,
+                (clean_date, clean_date, clean_date, clean_date, clean_date),
+            ).fetchone()
+        new_pending = int(queue["new_pending"] or 0)
+        carry_forward = int(queue["carry_forward"] or 0)
+        return {
+            "reports_today": int(reports["reports"] or 0),
+            "reporters_today": int(reports["reporters"] or 0),
+            "submitted_today": int(reports["submitted"] or 0),
+            "new_pending": new_pending,
+            "carry_forward": carry_forward,
+            "ready_to_assign": new_pending + carry_forward,
+            "assigned_today": int(queue["assigned_today"] or 0),
+            "completed": int(queue["completed"] or 0),
+            "closed": int(queue["closed"] or 0),
+            "outstanding": int(queue["outstanding"] or 0),
+        }
+
+    def get_pending_employee_totals(self, active: bool | None = True) -> pd.DataFrame:
+        clauses = [
+            "u.role = 'outsource'",
+            "UPPER(COALESCE(NULLIF(TRIM(u.department), ''), u.designation, '')) IN ('NOTICE', 'N')",
+        ]
+        params: list[Any] = []
+        if active is not None:
+            clauses.append("u.active = ?")
+            params.append(1 if active else 0)
+        with self._connect() as conn:
+            df = pd.read_sql_query(
+                f"""
+                SELECT
+                    u.id AS outsource_user_id,
+                    u.name AS outsource_name,
+                    u.active,
+                    COALESCE(SUM(CASE WHEN a.status = 'completed' THEN 1 ELSE 0 END), 0)
+                        AS completed_count,
+                    COALESCE(SUM(CASE WHEN a.status = 'closed' THEN 1 ELSE 0 END), 0)
+                        AS closed_count,
+                    COALESCE(SUM(CASE WHEN a.status IN ('completed', 'closed') THEN 1 ELSE 0 END), 0)
+                        AS handled_total,
+                    COALESCE(SUM(CASE WHEN a.status IN ('assigned', 'pending') THEN 1 ELSE 0 END), 0)
+                        AS open_count
+                FROM users u
+                LEFT JOIN pending_notice_assignments a ON a.assignee_user_id = u.id
+                WHERE {' AND '.join(clauses)}
+                GROUP BY u.id, u.name, u.active
+                ORDER BY handled_total ASC, u.name COLLATE NOCASE
+                """,
+                conn,
+                params=params,
+            )
+        if not df.empty:
+            df["active"] = df["active"].astype(bool)
+        return df.reset_index(drop=True)
+
+    def auto_assign_pending_notice(
+        self,
+        assignee_user_ids: list[int],
+        actor_role: str,
+        actor_name: str,
+        assignment_date: Any | None = None,
+    ) -> dict[str, Any]:
+        actor_role = str(actor_role or "").strip().lower()
+        if actor_role not in {"observer", "admin"}:
+            raise ValueError("Only an observer or admin can run automatic assignment.")
+        actor_name = _clean_name(actor_name) or actor_role.title()
+        clean_date = _clean_required_iso_date(assignment_date or now_ist().date(), "Assignment date")
+        selected_ids = list(dict.fromkeys(int(user_id) for user_id in assignee_user_ids))
+        if not selected_ids:
+            raise ValueError("Select at least one Notice employee for assignment.")
+
+        timestamp = _timestamp()
+        placeholders = ", ".join("?" for _ in selected_ids)
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            users = conn.execute(
+                f"""
+                SELECT id, name
+                FROM users
+                WHERE id IN ({placeholders})
+                  AND role = 'outsource'
+                  AND active = 1
+                  AND UPPER(COALESCE(NULLIF(TRIM(department), ''), designation, '')) IN ('NOTICE', 'N')
+                ORDER BY name COLLATE NOCASE, id
+                """,
+                selected_ids,
+            ).fetchall()
+            if len(users) != len(selected_ids):
+                raise ValueError("Every selected assignee must be an active Notice employee.")
+
+            tasks = conn.execute(
+                """
+                SELECT
+                    i.id, i.status, i.current_assignment_id,
+                    s.submission_date, a.assignment_date AS current_assignment_date
+                FROM pending_notice_items i
+                JOIN pending_notice_submissions s ON s.id = i.submission_id
+                LEFT JOIN pending_notice_assignments a ON a.id = i.current_assignment_id
+                WHERE s.submission_date <= ?
+                  AND (
+                    i.status = 'unassigned'
+                    OR (
+                        i.status IN ('assigned', 'pending')
+                        AND a.assignment_date < ?
+                    )
+                  )
+                ORDER BY s.submission_date, s.id, i.item_number, i.id
+                """,
+                (clean_date, clean_date),
+            ).fetchall()
+            if not tasks:
+                raise ValueError("There are no new or carried-forward pending items to assign.")
+
+            totals = {
+                int(row["assignee_user_id"]): int(row["handled_total"] or 0)
+                for row in conn.execute(
+                    f"""
+                    SELECT assignee_user_id,
+                           SUM(CASE WHEN status IN ('completed', 'closed') THEN 1 ELSE 0 END)
+                               AS handled_total
+                    FROM pending_notice_assignments
+                    WHERE assignee_user_id IN ({placeholders})
+                    GROUP BY assignee_user_id
+                    """,
+                    selected_ids,
+                ).fetchall()
+            }
+            ordered_users = sorted(
+                users,
+                key=lambda row: (
+                    totals.get(int(row["id"]), 0),
+                    str(row["name"]).casefold(),
+                    int(row["id"]),
+                ),
+            )
+            base_count, remainder = divmod(len(tasks), len(ordered_users))
+            allocations = {
+                int(row["id"]): base_count + (1 if index < remainder else 0)
+                for index, row in enumerate(ordered_users)
+            }
+            recipients = [
+                row
+                for row in ordered_users
+                for _ in range(allocations[int(row["id"])])
+            ]
+
+            new_count = sum(
+                1
+                for task in tasks
+                if task["status"] == "unassigned" and task["submission_date"] == clean_date
+            )
+            carry_count = len(tasks) - new_count
+            batch_cursor = conn.execute(
+                """
+                INSERT INTO pending_notice_batches (
+                    assignment_date, new_pending_count, carry_forward_count, total_count,
+                    selected_employee_ids, selected_employee_names,
+                    assigned_by_role, assigned_by, created_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    clean_date,
+                    new_count,
+                    carry_count,
+                    len(tasks),
+                    json.dumps([int(row["id"]) for row in ordered_users]),
+                    json.dumps([str(row["name"]) for row in ordered_users]),
+                    actor_role,
+                    actor_name,
+                    timestamp,
+                ),
+            )
+            batch_id = int(batch_cursor.lastrowid)
+
+            for task, assignee in zip(tasks, recipients):
+                if task["current_assignment_id"]:
+                    conn.execute(
+                        """
+                        UPDATE pending_notice_assignments
+                        SET status = 'superseded', updated_at = ?,
+                            status_updated_at = ?, status_updated_by = ?
+                        WHERE id = ?
+                        """,
+                        (timestamp, timestamp, actor_name, int(task["current_assignment_id"])),
+                    )
+                assignment_cursor = conn.execute(
+                    """
+                    INSERT INTO pending_notice_assignments (
+                        batch_id, item_id, assignee_user_id, assignee_name,
+                        assignment_date, assigned_by_role, assigned_by,
+                        status, created_at, updated_at
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?, 'assigned', ?, ?)
+                    """,
+                    (
+                        batch_id,
+                        int(task["id"]),
+                        int(assignee["id"]),
+                        str(assignee["name"]),
+                        clean_date,
+                        actor_role,
+                        actor_name,
+                        timestamp,
+                        timestamp,
+                    ),
+                )
+                assignment_id = int(assignment_cursor.lastrowid)
+                conn.execute(
+                    """
+                    UPDATE pending_notice_items
+                    SET status = 'assigned', current_assignment_id = ?, updated_at = ?
+                    WHERE id = ?
+                    """,
+                    (assignment_id, timestamp, int(task["id"])),
+                )
+
+            allocation_details = {
+                str(row["name"]): allocations[int(row["id"])] for row in ordered_users
+            }
+            self._log_event(
+                conn,
+                "pending_notice_auto_assigned",
+                actor_role=actor_role,
+                actor_name=actor_name,
+                details=(
+                    f"Batch #{batch_id}: {len(tasks)} item(s), {new_count} new, "
+                    f"{carry_count} carried; allocations {json.dumps(allocation_details)}"
+                ),
+            )
+        return {
+            "batch_id": batch_id,
+            "total": len(tasks),
+            "new_pending": new_count,
+            "carry_forward": carry_count,
+            "allocations": allocation_details,
+        }
+
+    def list_pending_notice_assignments(
+        self,
+        assignee_user_id: int | None = None,
+        status_filter: str | None = None,
+        assignment_date: Any | None = None,
+        current_only: bool = True,
+        limit: int | None = None,
+    ) -> pd.DataFrame:
+        clauses: list[str] = []
+        params: list[Any] = []
+        if current_only:
+            clauses.append("i.current_assignment_id = a.id")
+        if assignee_user_id:
+            clauses.append("a.assignee_user_id = ?")
+            params.append(int(assignee_user_id))
+        status = str(status_filter or "").strip().lower()
+        if status == "open":
+            clauses.append("a.status IN ('assigned', 'pending')")
+        elif status in {"handled", "completed"}:
+            clauses.append("a.status IN ('completed', 'closed')")
+        elif status and status != "all":
+            clauses.append("a.status = ?")
+            params.append(status)
+        if assignment_date is not None:
+            clauses.append("a.assignment_date = ?")
+            params.append(_clean_required_iso_date(assignment_date, "Assignment date"))
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        limit_clause = ""
+        if limit is not None:
+            limit_clause = "LIMIT ?"
+            params.append(max(int(limit), 0))
+        with self._connect() as conn:
+            df = pd.read_sql_query(
+                f"""
+                SELECT
+                    a.id, a.batch_id, a.item_id,
+                    a.assignee_user_id, a.assignee_name, a.assignment_date,
+                    a.assigned_by_role, a.assigned_by, a.status, a.remarks,
+                    a.status_updated_at, a.status_updated_by,
+                    a.created_at, a.updated_at,
+                    s.id AS submission_id, s.submission_date, s.shift_code, s.shift_name,
+                    s.outsource_user_id AS submitted_by_user_id,
+                    s.outsource_name AS submitted_by_name,
+                    s.pc_name AS source_pc_name, s.remarks AS source_remarks,
+                    i.item_number
+                FROM pending_notice_assignments a
+                JOIN pending_notice_items i ON i.id = a.item_id
+                JOIN pending_notice_submissions s ON s.id = i.submission_id
+                {where}
+                ORDER BY a.assignment_date DESC, a.id DESC
+                {limit_clause}
+                """,
+                conn,
+                params=params,
+            )
+        return df.reset_index(drop=True)
+
+    def list_pending_notice_items(
+        self,
+        status_filter: str | None = "outstanding",
+        limit: int | None = None,
+    ) -> pd.DataFrame:
+        clauses: list[str] = []
+        params: list[Any] = []
+        status = str(status_filter or "").strip().lower()
+        if status in {"outstanding", "open"}:
+            clauses.append("i.status IN ('unassigned', 'assigned', 'pending')")
+        elif status and status != "all":
+            clauses.append("i.status = ?")
+            params.append(status)
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        limit_clause = ""
+        if limit is not None:
+            limit_clause = "LIMIT ?"
+            params.append(max(int(limit), 0))
+        with self._connect() as conn:
+            df = pd.read_sql_query(
+                f"""
+                SELECT
+                    i.id AS item_id, i.item_number, i.status, i.current_assignment_id,
+                    s.id AS submission_id, s.submission_date, s.shift_code, s.shift_name,
+                    s.outsource_user_id AS submitted_by_user_id,
+                    s.outsource_name AS submitted_by_name,
+                    s.pc_name AS source_pc_name, s.remarks AS source_remarks,
+                    a.assignee_user_id, a.assignee_name, a.assignment_date,
+                    i.created_at, i.updated_at
+                FROM pending_notice_items i
+                JOIN pending_notice_submissions s ON s.id = i.submission_id
+                LEFT JOIN pending_notice_assignments a ON a.id = i.current_assignment_id
+                {where}
+                ORDER BY s.submission_date, s.id, i.item_number, i.id
+                {limit_clause}
+                """,
+                conn,
+                params=params,
+            )
+        return df.reset_index(drop=True)
+
+    def update_pending_notice_assignment(
+        self,
+        assignment_id: int,
+        status: str,
+        actor_role: str,
+        actor_name: str,
+        remarks: str = "",
+        employee_user_id: int | None = None,
+    ) -> None:
+        clean_status = str(status or "").strip().lower()
+        actor_role = str(actor_role or "").strip().lower()
+        clean_remarks = str(remarks or "").strip()
+        if clean_status not in PENDING_EMPLOYEE_STATUSES:
+            raise ValueError("Status must be Completed, Pending As Is, or Closed.")
+        if actor_role not in {"outsource", "admin"}:
+            raise ValueError("Only the assigned employee or admin can update this item.")
+        if clean_status in {"pending", "closed"} and not clean_remarks:
+            raise ValueError("Remarks are required when an item remains pending or is closed.")
+        actor_name = _clean_name(actor_name) or actor_role.title()
+        timestamp = _timestamp()
+
+        with self._connect() as conn:
+            row = conn.execute(
+                """
+                SELECT a.id, a.item_id, a.assignee_user_id, a.assignee_name,
+                       a.status, i.current_assignment_id
+                FROM pending_notice_assignments a
+                JOIN pending_notice_items i ON i.id = a.item_id
+                WHERE a.id = ?
+                """,
+                (int(assignment_id),),
+            ).fetchone()
+            if row is None:
+                raise ValueError("Assigned pending item not found.")
+            if int(row["current_assignment_id"] or 0) != int(row["id"]):
+                raise ValueError("This assignment is no longer current.")
+            if actor_role == "outsource":
+                if employee_user_id is None or int(row["assignee_user_id"]) != int(employee_user_id):
+                    raise ValueError("You can update only pending items assigned to you.")
+                if row["status"] != "assigned":
+                    raise ValueError("This pending item has already been updated.")
+
+            conn.execute(
+                """
+                UPDATE pending_notice_assignments
+                SET status = ?, remarks = ?, status_updated_at = ?,
+                    status_updated_by = ?, updated_at = ?
+                WHERE id = ?
+                """,
+                (clean_status, clean_remarks, timestamp, actor_name, timestamp, int(row["id"])),
+            )
+            conn.execute(
+                "UPDATE pending_notice_items SET status = ?, updated_at = ? WHERE id = ?",
+                (clean_status, timestamp, int(row["item_id"])),
+            )
+            self._log_event(
+                conn,
+                "pending_notice_status_updated",
+                actor_role=actor_role,
+                actor_name=actor_name,
+                user_id=int(row["assignee_user_id"]),
+                details=(
+                    f"Assignment #{row['id']} for {row['assignee_name']} changed to "
+                    f"{clean_status}. Remarks: {clean_remarks or 'None'}"
+                ),
+            )
+
+    def admin_assign_pending_notice_item(
+        self,
+        item_id: int,
+        assignee_user_id: int,
+        actor_name: str = "Admin",
+        assignment_date: Any | None = None,
+    ) -> int:
+        """Admin-only manual assignment or reassignment of one outstanding item."""
+        actor_name = _clean_name(actor_name) or "Admin"
+        clean_date = _clean_required_iso_date(assignment_date or now_ist().date(), "Assignment date")
+        timestamp = _timestamp()
+        with self._connect() as conn:
+            user = conn.execute(
+                """
+                SELECT id, name FROM users
+                WHERE id = ? AND role = 'outsource' AND active = 1
+                  AND UPPER(COALESCE(NULLIF(TRIM(department), ''), designation, '')) IN ('NOTICE', 'N')
+                """,
+                (int(assignee_user_id),),
+            ).fetchone()
+            if user is None:
+                raise ValueError("Select an active Notice employee.")
+            item = conn.execute(
+                """
+                SELECT i.id, i.status, i.current_assignment_id, s.submission_date
+                FROM pending_notice_items i
+                JOIN pending_notice_submissions s ON s.id = i.submission_id
+                WHERE i.id = ?
+                """,
+                (int(item_id),),
+            ).fetchone()
+            if item is None:
+                raise ValueError("Pending item not found.")
+            if item["status"] not in {"unassigned", "assigned", "pending"}:
+                raise ValueError("Only an outstanding item can be assigned or reassigned.")
+            if item["submission_date"] > clean_date:
+                raise ValueError("Assignment date cannot be earlier than the source submission date.")
+            if item["current_assignment_id"]:
+                conn.execute(
+                    """
+                    UPDATE pending_notice_assignments
+                    SET status = 'superseded', status_updated_at = ?,
+                        status_updated_by = ?, updated_at = ?
+                    WHERE id = ?
+                    """,
+                    (timestamp, actor_name, timestamp, int(item["current_assignment_id"])),
+                )
+            cursor = conn.execute(
+                """
+                INSERT INTO pending_notice_assignments (
+                    batch_id, item_id, assignee_user_id, assignee_name,
+                    assignment_date, assigned_by_role, assigned_by,
+                    status, created_at, updated_at
+                )
+                VALUES (NULL, ?, ?, ?, ?, 'admin', ?, 'assigned', ?, ?)
+                """,
+                (
+                    int(item["id"]), int(user["id"]), user["name"], clean_date,
+                    actor_name, timestamp, timestamp,
+                ),
+            )
+            assignment_id = int(cursor.lastrowid)
+            conn.execute(
+                """
+                UPDATE pending_notice_items
+                SET status = 'assigned', current_assignment_id = ?, updated_at = ?
+                WHERE id = ?
+                """,
+                (assignment_id, timestamp, int(item["id"])),
+            )
+            self._log_event(
+                conn,
+                "pending_notice_manual_assignment",
+                actor_role="admin",
+                actor_name=actor_name,
+                user_id=int(user["id"]),
+                details=f"Item #{item['id']} manually assigned to {user['name']}",
+            )
+            return assignment_id
 
     def add_cl_entry(
         self,
@@ -2175,6 +2940,10 @@ class MongoAttendanceService(AttendanceService):
         self.users = self.db["attendance_users"]
         self.entries = self.db["attendance_login_entries"]
         self.cl_entries = self.db["attendance_cl_entries"]
+        self.pending_submissions = self.db["pending_notice_submissions"]
+        self.pending_items = self.db["pending_notice_items"]
+        self.pending_batches = self.db["pending_notice_batches"]
+        self.pending_assignments = self.db["pending_notice_assignments"]
         self.audit = self.db["attendance_audit_log"]
         self.counters = self.db["attendance_counters"]
         self.settings = self.db["attendance_settings"]
@@ -2226,6 +2995,36 @@ class MongoAttendanceService(AttendanceService):
             name="idx_att_cl_user_date",
         )
         self.cl_entries.create_index([("cl_date", ASCENDING)], name="idx_att_cl_date")
+        self.pending_submissions.create_index(
+            [("outsource_user_id", ASCENDING), ("submission_date", ASCENDING), ("shift_code", ASCENDING)],
+            unique=True,
+            name="idx_pending_notice_submission_once",
+        )
+        self.pending_submissions.create_index(
+            [("submission_date", ASCENDING), ("shift_code", ASCENDING), ("created_at", DESCENDING)],
+            name="idx_pending_notice_submission_date_shift",
+        )
+        self.pending_items.create_index(
+            [("submission_id", ASCENDING), ("item_number", ASCENDING)],
+            unique=True,
+            name="idx_pending_notice_item_number",
+        )
+        self.pending_items.create_index(
+            [("status", ASCENDING), ("id", ASCENDING)],
+            name="idx_pending_notice_item_status",
+        )
+        self.pending_batches.create_index(
+            [("assignment_date", ASCENDING), ("id", DESCENDING)],
+            name="idx_pending_notice_batch_date",
+        )
+        self.pending_assignments.create_index(
+            [("assignee_user_id", ASCENDING), ("status", ASCENDING), ("assignment_date", ASCENDING)],
+            name="idx_pending_notice_assignment_assignee_status",
+        )
+        self.pending_assignments.create_index(
+            [("item_id", ASCENDING), ("id", DESCENDING)],
+            name="idx_pending_notice_assignment_item",
+        )
         self.audit.create_index([("created_at", DESCENDING)], name="idx_att_audit_created_at")
 
     def get_admin_password_hash(self) -> str:
@@ -2235,6 +3034,10 @@ class MongoAttendanceService(AttendanceService):
 
     def reset_all_data(self) -> None:
         self.audit.delete_many({})
+        self.pending_assignments.delete_many({})
+        self.pending_batches.delete_many({})
+        self.pending_items.delete_many({})
+        self.pending_submissions.delete_many({})
         self.cl_entries.delete_many({})
         self.entries.delete_many({})
         self.users.delete_many({})
@@ -2455,6 +3258,7 @@ class MongoAttendanceService(AttendanceService):
             "mobile": row.get("mobile", ""),
             "role": row["role"],
             "designation": row.get("designation") or row.get("department", ""),
+            "department": row.get("department") or row.get("designation", ""),
         }
 
     def authenticate_outsource_user(self, user_id: int, mobile: str) -> dict[str, Any] | None:
@@ -2482,6 +3286,7 @@ class MongoAttendanceService(AttendanceService):
             "mobile": row.get("mobile", ""),
             "role": row["role"],
             "designation": row.get("designation") or row.get("department", ""),
+            "department": row.get("department") or row.get("designation", ""),
         }
 
     def submit_login(
@@ -2692,6 +3497,644 @@ class MongoAttendanceService(AttendanceService):
             entry_id=int(entry_id),
             details=remarks or None,
         )
+
+    def submit_pending_notice(
+        self,
+        outsource_user_id: int,
+        pending_count: int,
+        remarks: str,
+        pc_name: str,
+        submitted_at: datetime | None = None,
+    ) -> int:
+        clean_count = _clean_positive_count(pending_count, allow_zero=True)
+        clean_remarks = str(remarks or "").strip()
+        clean_pc = _clean_pc_name(pc_name)
+        if not clean_remarks:
+            raise ValueError("Remarks are required for the pending acknowledgement.")
+        if not clean_pc:
+            raise ValueError("PC name is required.")
+        user = self.users.find_one(
+            {"id": int(outsource_user_id), "role": "outsource", "active": True}
+        )
+        if user is None or not _is_notice_department(
+            user.get("department") or user.get("designation")
+        ):
+            raise ValueError("Pending acknowledgements are available only to active Notice employees.")
+
+        submitted_time = _coerce_ist(submitted_at)
+        shift_code, shift_name = classify_shift(submitted_time)
+        timestamp = _timestamp()
+        submission_id = self._next_id("pending_notice_submissions")
+        submission_doc = {
+            "id": submission_id,
+            "outsource_user_id": int(user["id"]),
+            "outsource_name": user["name"],
+            "pc_name": clean_pc,
+            "submission_date": submitted_time.date().isoformat(),
+            "shift_code": shift_code,
+            "shift_name": shift_name,
+            "pending_count": clean_count,
+            "remarks": clean_remarks,
+            "created_at": timestamp,
+        }
+        try:
+            self.pending_submissions.insert_one(submission_doc)
+        except DuplicateKeyError as exc:
+            raise ValueError(
+                "You have already submitted a pending acknowledgement for this date and shift."
+            ) from exc
+
+        try:
+            if clean_count:
+                self.pending_items.insert_many(
+                    [
+                        {
+                            "id": self._next_id("pending_notice_items"),
+                            "submission_id": submission_id,
+                            "submission_date": submission_doc["submission_date"],
+                            "item_number": item_number,
+                            "status": "unassigned",
+                            "current_assignment_id": None,
+                            "current_assignment_date": None,
+                            "created_at": timestamp,
+                            "updated_at": timestamp,
+                        }
+                        for item_number in range(1, clean_count + 1)
+                    ],
+                    ordered=True,
+                )
+        except Exception:
+            self.pending_items.delete_many({"submission_id": submission_id})
+            self.pending_submissions.delete_one({"id": submission_id})
+            raise
+
+        self._log_event(
+            None,
+            "pending_notice_submitted",
+            actor_role="outsource",
+            actor_name=user["name"],
+            user_id=int(user["id"]),
+            details=(
+                f"Pending acknowledgement #{submission_id}: {clean_count} item(s), "
+                f"shift {shift_code}, PC {clean_pc}. Remarks: {clean_remarks}"
+            ),
+        )
+        return submission_id
+
+    def list_pending_notice_submissions(
+        self,
+        submission_date: Any | None = None,
+        shift_code: str | None = None,
+        outsource_user_id: int | None = None,
+        limit: int | None = None,
+    ) -> pd.DataFrame:
+        query: dict[str, Any] = {}
+        if submission_date is not None:
+            query["submission_date"] = _clean_required_iso_date(submission_date, "Submission date")
+        if shift_code:
+            query["shift_code"] = str(shift_code).strip().upper()
+        if outsource_user_id:
+            query["outsource_user_id"] = int(outsource_user_id)
+        cursor = self.pending_submissions.find(query).sort(
+            [("submission_date", DESCENDING), ("created_at", DESCENDING), ("id", DESCENDING)]
+        )
+        if limit is not None:
+            cursor = cursor.limit(max(int(limit), 0))
+        df = self._docs_to_df(list(cursor))
+        columns = [
+            "id", "outsource_user_id", "outsource_name", "outsource_active",
+            "pc_name", "submission_date", "shift_code", "shift_name",
+            "pending_count", "remarks", "created_at",
+        ]
+        if df.empty:
+            return pd.DataFrame(columns=columns)
+        active_by_id = {
+            int(row["id"]): bool(row.get("active"))
+            for row in self.users.find(
+                {"id": {"$in": [int(value) for value in df["outsource_user_id"].tolist()]}},
+                {"_id": 0, "id": 1, "active": 1},
+            )
+        }
+        df["outsource_active"] = [
+            active_by_id.get(int(value), False) for value in df["outsource_user_id"]
+        ]
+        return df.reindex(columns=columns).reset_index(drop=True)
+
+    def get_pending_notice_metrics(self, as_of_date: Any | None = None) -> dict[str, int]:
+        clean_date = _clean_required_iso_date(as_of_date or now_ist().date(), "Dashboard date")
+        reports = list(self.pending_submissions.find({"submission_date": clean_date}))
+        items = list(self.pending_items.find({"submission_date": {"$lte": clean_date}}))
+        new_pending = sum(
+            1 for item in items
+            if item.get("status") == "unassigned" and item.get("submission_date") == clean_date
+        )
+        carry_forward = sum(
+            1 for item in items
+            if (
+                item.get("status") == "unassigned" and item.get("submission_date") < clean_date
+            ) or (
+                item.get("status") in {"assigned", "pending"}
+                and str(item.get("current_assignment_date") or "") < clean_date
+            )
+        )
+        assigned_today = sum(
+            1 for item in items
+            if item.get("status") in {"assigned", "pending"}
+            and item.get("current_assignment_date") == clean_date
+        )
+        return {
+            "reports_today": len(reports),
+            "reporters_today": len({int(row["outsource_user_id"]) for row in reports}),
+            "submitted_today": sum(int(row.get("pending_count", 0)) for row in reports),
+            "new_pending": new_pending,
+            "carry_forward": carry_forward,
+            "ready_to_assign": new_pending + carry_forward,
+            "assigned_today": assigned_today,
+            "completed": sum(1 for item in items if item.get("status") == "completed"),
+            "closed": sum(1 for item in items if item.get("status") == "closed"),
+            "outstanding": sum(
+                1 for item in items
+                if item.get("status") in {"unassigned", "assigned", "pending"}
+            ),
+        }
+
+    def get_pending_employee_totals(self, active: bool | None = True) -> pd.DataFrame:
+        user_query: dict[str, Any] = {"role": "outsource"}
+        if active is not None:
+            user_query["active"] = bool(active)
+        users = [
+            row for row in self.users.find(user_query)
+            if _is_notice_department(row.get("department") or row.get("designation"))
+        ]
+        handled_counts: dict[int, dict[str, int]] = {}
+        for row in self.pending_assignments.find(
+            {"status": {"$in": ["assigned", "pending", "completed", "closed"]}}
+        ):
+            user_id = int(row["assignee_user_id"])
+            counts = handled_counts.setdefault(
+                user_id, {"completed_count": 0, "closed_count": 0, "open_count": 0}
+            )
+            status = row.get("status")
+            if status == "completed":
+                counts["completed_count"] += 1
+            elif status == "closed":
+                counts["closed_count"] += 1
+            elif status in {"assigned", "pending"}:
+                counts["open_count"] += 1
+        docs = []
+        for user in users:
+            counts = handled_counts.get(
+                int(user["id"]), {"completed_count": 0, "closed_count": 0, "open_count": 0}
+            )
+            docs.append(
+                {
+                    "outsource_user_id": int(user["id"]),
+                    "outsource_name": user["name"],
+                    "active": bool(user.get("active")),
+                    **counts,
+                    "handled_total": counts["completed_count"] + counts["closed_count"],
+                }
+            )
+        columns = [
+            "outsource_user_id", "outsource_name", "active", "completed_count",
+            "closed_count", "handled_total", "open_count",
+        ]
+        return pd.DataFrame(docs, columns=columns).sort_values(
+            by=["handled_total", "outsource_name"], ignore_index=True
+        ) if docs else pd.DataFrame(columns=columns)
+
+    def auto_assign_pending_notice(
+        self,
+        assignee_user_ids: list[int],
+        actor_role: str,
+        actor_name: str,
+        assignment_date: Any | None = None,
+    ) -> dict[str, Any]:
+        actor_role = str(actor_role or "").strip().lower()
+        if actor_role not in {"observer", "admin"}:
+            raise ValueError("Only an observer or admin can run automatic assignment.")
+        actor_name = _clean_name(actor_name) or actor_role.title()
+        clean_date = _clean_required_iso_date(assignment_date or now_ist().date(), "Assignment date")
+        selected_ids = list(dict.fromkeys(int(user_id) for user_id in assignee_user_ids))
+        if not selected_ids:
+            raise ValueError("Select at least one Notice employee for assignment.")
+        users = list(
+            self.users.find({"id": {"$in": selected_ids}, "role": "outsource", "active": True})
+        )
+        valid_users = [
+            row for row in users
+            if _is_notice_department(row.get("department") or row.get("designation"))
+        ]
+        if len(valid_users) != len(selected_ids):
+            raise ValueError("Every selected assignee must be an active Notice employee.")
+
+        tasks = list(
+            self.pending_items.find(
+                {
+                    "submission_date": {"$lte": clean_date},
+                    "$or": [
+                        {"status": "unassigned"},
+                        {
+                            "status": {"$in": ["assigned", "pending"]},
+                            "current_assignment_date": {"$lt": clean_date},
+                        },
+                    ],
+                }
+            ).sort([("submission_date", ASCENDING), ("submission_id", ASCENDING), ("item_number", ASCENDING)])
+        )
+        if not tasks:
+            raise ValueError("There are no new or carried-forward pending items to assign.")
+
+        totals = {user_id: 0 for user_id in selected_ids}
+        for row in self.pending_assignments.find(
+            {
+                "assignee_user_id": {"$in": selected_ids},
+                "status": {"$in": ["completed", "closed"]},
+            },
+            {"_id": 0, "assignee_user_id": 1},
+        ):
+            totals[int(row["assignee_user_id"])] += 1
+        ordered_users = sorted(
+            valid_users,
+            key=lambda row: (
+                totals.get(int(row["id"]), 0),
+                str(row["name"]).casefold(),
+                int(row["id"]),
+            ),
+        )
+        base_count, remainder = divmod(len(tasks), len(ordered_users))
+        allocations = {
+            int(row["id"]): base_count + (1 if index < remainder else 0)
+            for index, row in enumerate(ordered_users)
+        }
+        recipients = [
+            row for row in ordered_users for _ in range(allocations[int(row["id"])])
+        ]
+        new_count = sum(
+            1 for task in tasks
+            if task.get("status") == "unassigned" and task.get("submission_date") == clean_date
+        )
+        carry_count = len(tasks) - new_count
+        timestamp = _timestamp()
+        batch_id = self._next_id("pending_notice_batches")
+        self.pending_batches.insert_one(
+            {
+                "id": batch_id,
+                "assignment_date": clean_date,
+                "new_pending_count": new_count,
+                "carry_forward_count": carry_count,
+                "total_count": len(tasks),
+                "selected_employee_ids": [int(row["id"]) for row in ordered_users],
+                "selected_employee_names": [str(row["name"]) for row in ordered_users],
+                "assigned_by_role": actor_role,
+                "assigned_by": actor_name,
+                "created_at": timestamp,
+            }
+        )
+        for task, assignee in zip(tasks, recipients):
+            current_assignment_id = task.get("current_assignment_id")
+            if current_assignment_id:
+                self.pending_assignments.update_one(
+                    {"id": int(current_assignment_id)},
+                    {
+                        "$set": {
+                            "status": "superseded",
+                            "status_updated_at": timestamp,
+                            "status_updated_by": actor_name,
+                            "updated_at": timestamp,
+                        }
+                    },
+                )
+            assignment_id = self._next_id("pending_notice_assignments")
+            self.pending_assignments.insert_one(
+                {
+                    "id": assignment_id,
+                    "batch_id": batch_id,
+                    "item_id": int(task["id"]),
+                    "assignee_user_id": int(assignee["id"]),
+                    "assignee_name": assignee["name"],
+                    "assignment_date": clean_date,
+                    "assigned_by_role": actor_role,
+                    "assigned_by": actor_name,
+                    "status": "assigned",
+                    "remarks": "",
+                    "status_updated_at": None,
+                    "status_updated_by": None,
+                    "created_at": timestamp,
+                    "updated_at": timestamp,
+                }
+            )
+            self.pending_items.update_one(
+                {"id": int(task["id"])},
+                {
+                    "$set": {
+                        "status": "assigned",
+                        "current_assignment_id": assignment_id,
+                        "current_assignment_date": clean_date,
+                        "updated_at": timestamp,
+                    }
+                },
+            )
+        allocation_details = {
+            str(row["name"]): allocations[int(row["id"])] for row in ordered_users
+        }
+        self._log_event(
+            None,
+            "pending_notice_auto_assigned",
+            actor_role=actor_role,
+            actor_name=actor_name,
+            details=(
+                f"Batch #{batch_id}: {len(tasks)} item(s), {new_count} new, "
+                f"{carry_count} carried; allocations {json.dumps(allocation_details)}"
+            ),
+        )
+        return {
+            "batch_id": batch_id,
+            "total": len(tasks),
+            "new_pending": new_count,
+            "carry_forward": carry_count,
+            "allocations": allocation_details,
+        }
+
+    def list_pending_notice_assignments(
+        self,
+        assignee_user_id: int | None = None,
+        status_filter: str | None = None,
+        assignment_date: Any | None = None,
+        current_only: bool = True,
+        limit: int | None = None,
+    ) -> pd.DataFrame:
+        query: dict[str, Any] = {}
+        if assignee_user_id:
+            query["assignee_user_id"] = int(assignee_user_id)
+        status = str(status_filter or "").strip().lower()
+        if status == "open":
+            query["status"] = {"$in": ["assigned", "pending"]}
+        elif status in {"handled", "completed"}:
+            query["status"] = {"$in": ["completed", "closed"]}
+        elif status and status != "all":
+            query["status"] = status
+        if assignment_date is not None:
+            query["assignment_date"] = _clean_required_iso_date(assignment_date, "Assignment date")
+        cursor = self.pending_assignments.find(query).sort(
+            [("assignment_date", DESCENDING), ("id", DESCENDING)]
+        )
+        if limit is not None:
+            cursor = cursor.limit(max(int(limit), 0))
+        assignments = list(cursor)
+        if current_only and assignments:
+            item_by_id = {
+                int(row["id"]): row
+                for row in self.pending_items.find(
+                    {"id": {"$in": [int(value["item_id"]) for value in assignments]}}
+                )
+            }
+            assignments = [
+                row for row in assignments
+                if int(item_by_id.get(int(row["item_id"]), {}).get("current_assignment_id") or 0)
+                == int(row["id"])
+            ]
+        else:
+            item_by_id = {
+                int(row["id"]): row
+                for row in self.pending_items.find(
+                    {"id": {"$in": [int(value["item_id"]) for value in assignments]}}
+                )
+            } if assignments else {}
+        submission_ids = {
+            int(item["submission_id"]) for item in item_by_id.values() if item.get("submission_id")
+        }
+        submission_by_id = {
+            int(row["id"]): row
+            for row in self.pending_submissions.find({"id": {"$in": list(submission_ids)}})
+        } if submission_ids else {}
+        docs = []
+        for row in assignments:
+            item = item_by_id.get(int(row["item_id"]), {})
+            source = submission_by_id.get(int(item.get("submission_id") or 0), {})
+            docs.append(
+                {
+                    **{key: value for key, value in row.items() if key != "_id"},
+                    "submission_id": source.get("id"),
+                    "submission_date": source.get("submission_date", ""),
+                    "shift_code": source.get("shift_code", ""),
+                    "shift_name": source.get("shift_name", ""),
+                    "submitted_by_user_id": source.get("outsource_user_id"),
+                    "submitted_by_name": source.get("outsource_name", ""),
+                    "source_pc_name": source.get("pc_name", ""),
+                    "source_remarks": source.get("remarks", ""),
+                    "item_number": item.get("item_number"),
+                }
+            )
+        columns = [
+            "id", "batch_id", "item_id", "assignee_user_id", "assignee_name",
+            "assignment_date", "assigned_by_role", "assigned_by", "status", "remarks",
+            "status_updated_at", "status_updated_by", "created_at", "updated_at",
+            "submission_id", "submission_date", "shift_code", "shift_name",
+            "submitted_by_user_id", "submitted_by_name", "source_pc_name",
+            "source_remarks", "item_number",
+        ]
+        return pd.DataFrame(docs, columns=columns)
+
+    def list_pending_notice_items(
+        self,
+        status_filter: str | None = "outstanding",
+        limit: int | None = None,
+    ) -> pd.DataFrame:
+        query: dict[str, Any] = {}
+        status = str(status_filter or "").strip().lower()
+        if status in {"outstanding", "open"}:
+            query["status"] = {"$in": ["unassigned", "assigned", "pending"]}
+        elif status and status != "all":
+            query["status"] = status
+        cursor = self.pending_items.find(query).sort(
+            [("submission_date", ASCENDING), ("submission_id", ASCENDING), ("item_number", ASCENDING)]
+        )
+        if limit is not None:
+            cursor = cursor.limit(max(int(limit), 0))
+        items = list(cursor)
+        submission_ids = {int(row["submission_id"]) for row in items}
+        submission_by_id = {
+            int(row["id"]): row
+            for row in self.pending_submissions.find({"id": {"$in": list(submission_ids)}})
+        } if submission_ids else {}
+        assignment_ids = {
+            int(row["current_assignment_id"])
+            for row in items if row.get("current_assignment_id")
+        }
+        assignment_by_id = {
+            int(row["id"]): row
+            for row in self.pending_assignments.find({"id": {"$in": list(assignment_ids)}})
+        } if assignment_ids else {}
+        docs = []
+        for item in items:
+            source = submission_by_id.get(int(item["submission_id"]), {})
+            assignment = assignment_by_id.get(int(item.get("current_assignment_id") or 0), {})
+            docs.append(
+                {
+                    "item_id": int(item["id"]),
+                    "item_number": item.get("item_number"),
+                    "status": item.get("status"),
+                    "current_assignment_id": item.get("current_assignment_id"),
+                    "submission_id": source.get("id"),
+                    "submission_date": source.get("submission_date", ""),
+                    "shift_code": source.get("shift_code", ""),
+                    "shift_name": source.get("shift_name", ""),
+                    "submitted_by_user_id": source.get("outsource_user_id"),
+                    "submitted_by_name": source.get("outsource_name", ""),
+                    "source_pc_name": source.get("pc_name", ""),
+                    "source_remarks": source.get("remarks", ""),
+                    "assignee_user_id": assignment.get("assignee_user_id"),
+                    "assignee_name": assignment.get("assignee_name", ""),
+                    "assignment_date": assignment.get("assignment_date", ""),
+                    "created_at": item.get("created_at"),
+                    "updated_at": item.get("updated_at"),
+                }
+            )
+        columns = [
+            "item_id", "item_number", "status", "current_assignment_id",
+            "submission_id", "submission_date", "shift_code", "shift_name",
+            "submitted_by_user_id", "submitted_by_name", "source_pc_name",
+            "source_remarks", "assignee_user_id", "assignee_name", "assignment_date",
+            "created_at", "updated_at",
+        ]
+        return pd.DataFrame(docs, columns=columns)
+
+    def update_pending_notice_assignment(
+        self,
+        assignment_id: int,
+        status: str,
+        actor_role: str,
+        actor_name: str,
+        remarks: str = "",
+        employee_user_id: int | None = None,
+    ) -> None:
+        clean_status = str(status or "").strip().lower()
+        actor_role = str(actor_role or "").strip().lower()
+        clean_remarks = str(remarks or "").strip()
+        if clean_status not in PENDING_EMPLOYEE_STATUSES:
+            raise ValueError("Status must be Completed, Pending As Is, or Closed.")
+        if actor_role not in {"outsource", "admin"}:
+            raise ValueError("Only the assigned employee or admin can update this item.")
+        if clean_status in {"pending", "closed"} and not clean_remarks:
+            raise ValueError("Remarks are required when an item remains pending or is closed.")
+        row = self.pending_assignments.find_one({"id": int(assignment_id)})
+        if row is None:
+            raise ValueError("Assigned pending item not found.")
+        item = self.pending_items.find_one({"id": int(row["item_id"])})
+        if item is None or int(item.get("current_assignment_id") or 0) != int(row["id"]):
+            raise ValueError("This assignment is no longer current.")
+        if actor_role == "outsource":
+            if employee_user_id is None or int(row["assignee_user_id"]) != int(employee_user_id):
+                raise ValueError("You can update only pending items assigned to you.")
+            if row.get("status") != "assigned":
+                raise ValueError("This pending item has already been updated.")
+        actor_name = _clean_name(actor_name) or actor_role.title()
+        timestamp = _timestamp()
+        self.pending_assignments.update_one(
+            {"id": int(row["id"])},
+            {
+                "$set": {
+                    "status": clean_status,
+                    "remarks": clean_remarks,
+                    "status_updated_at": timestamp,
+                    "status_updated_by": actor_name,
+                    "updated_at": timestamp,
+                }
+            },
+        )
+        self.pending_items.update_one(
+            {"id": int(row["item_id"])},
+            {"$set": {"status": clean_status, "updated_at": timestamp}},
+        )
+        self._log_event(
+            None,
+            "pending_notice_status_updated",
+            actor_role=actor_role,
+            actor_name=actor_name,
+            user_id=int(row["assignee_user_id"]),
+            details=(
+                f"Assignment #{row['id']} for {row['assignee_name']} changed to "
+                f"{clean_status}. Remarks: {clean_remarks or 'None'}"
+            ),
+        )
+
+    def admin_assign_pending_notice_item(
+        self,
+        item_id: int,
+        assignee_user_id: int,
+        actor_name: str = "Admin",
+        assignment_date: Any | None = None,
+    ) -> int:
+        actor_name = _clean_name(actor_name) or "Admin"
+        clean_date = _clean_required_iso_date(assignment_date or now_ist().date(), "Assignment date")
+        user = self.users.find_one(
+            {"id": int(assignee_user_id), "role": "outsource", "active": True}
+        )
+        if user is None or not _is_notice_department(
+            user.get("department") or user.get("designation")
+        ):
+            raise ValueError("Select an active Notice employee.")
+        item = self.pending_items.find_one({"id": int(item_id)})
+        if item is None:
+            raise ValueError("Pending item not found.")
+        if item.get("status") not in {"unassigned", "assigned", "pending"}:
+            raise ValueError("Only an outstanding item can be assigned or reassigned.")
+        if str(item.get("submission_date") or "") > clean_date:
+            raise ValueError("Assignment date cannot be earlier than the source submission date.")
+        timestamp = _timestamp()
+        current_assignment_id = item.get("current_assignment_id")
+        if current_assignment_id:
+            self.pending_assignments.update_one(
+                {"id": int(current_assignment_id)},
+                {
+                    "$set": {
+                        "status": "superseded",
+                        "status_updated_at": timestamp,
+                        "status_updated_by": actor_name,
+                        "updated_at": timestamp,
+                    }
+                },
+            )
+        assignment_id = self._next_id("pending_notice_assignments")
+        self.pending_assignments.insert_one(
+            {
+                "id": assignment_id,
+                "batch_id": None,
+                "item_id": int(item["id"]),
+                "assignee_user_id": int(user["id"]),
+                "assignee_name": user["name"],
+                "assignment_date": clean_date,
+                "assigned_by_role": "admin",
+                "assigned_by": actor_name,
+                "status": "assigned",
+                "remarks": "",
+                "status_updated_at": None,
+                "status_updated_by": None,
+                "created_at": timestamp,
+                "updated_at": timestamp,
+            }
+        )
+        self.pending_items.update_one(
+            {"id": int(item["id"])},
+            {
+                "$set": {
+                    "status": "assigned",
+                    "current_assignment_id": assignment_id,
+                    "current_assignment_date": clean_date,
+                    "updated_at": timestamp,
+                }
+            },
+        )
+        self._log_event(
+            None,
+            "pending_notice_manual_assignment",
+            actor_role="admin",
+            actor_name=actor_name,
+            user_id=int(user["id"]),
+            details=f"Item #{item['id']} manually assigned to {user['name']}",
+        )
+        return assignment_id
 
     def add_cl_entry(
         self,

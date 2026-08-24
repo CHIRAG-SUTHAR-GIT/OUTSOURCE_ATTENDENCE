@@ -652,3 +652,297 @@ def test_existing_old_user_table_is_migrated(tmp_path):
 
     assert service.authenticate_outsource_user(1, "9876543216")["name"] == "Old User"
     assert "joined_date" in users.columns
+
+
+def test_notice_pending_is_notice_only_and_independent_of_attendance(tmp_path):
+    service = AttendanceService(tmp_path / "attendance.sqlite")
+    notice_id = service.add_user(
+        "Notice Employee",
+        "outsource",
+        "9000000001",
+        department="Notice",
+    )
+    calling_id = service.add_user(
+        "Calling Employee",
+        "outsource",
+        "9000000002",
+        department="Calling",
+    )
+
+    report_id = service.submit_pending_notice(
+        notice_id,
+        pending_count=3,
+        remarks="Three notice acknowledgements remain.",
+        pc_name="notice-pc-01",
+        submitted_at=datetime(2026, 8, 24, 20, 0, tzinfo=IST),
+    )
+
+    reports = service.list_pending_notice_submissions(outsource_user_id=notice_id)
+    assert reports["id"].tolist() == [report_id]
+    assert reports.iloc[0]["pending_count"] == 3
+    assert reports.iloc[0]["pc_name"] == "NOTICE-PC-01"
+    assert service.list_entries(outsource_user_id=notice_id).empty
+
+    with pytest.raises(ValueError, match="only to active Notice employees"):
+        service.submit_pending_notice(
+            calling_id,
+            pending_count=1,
+            remarks="Should be blocked.",
+            pc_name="calling-pc",
+            submitted_at=datetime(2026, 8, 24, 20, 0, tzinfo=IST),
+        )
+
+    with pytest.raises(ValueError, match="Remarks are required"):
+        service.submit_pending_notice(
+            notice_id,
+            pending_count=1,
+            remarks="",
+            pc_name="notice-pc-01",
+            submitted_at=datetime(2026, 8, 25, 20, 0, tzinfo=IST),
+        )
+
+
+def test_notice_pending_carries_7_into_next_days_43_for_total_50(tmp_path):
+    service = AttendanceService(tmp_path / "attendance.sqlite")
+    employees = [
+        service.add_user(
+            f"Notice {index}",
+            "outsource",
+            f"90000001{index:02d}",
+            department="Notice",
+        )
+        for index in range(1, 6)
+    ]
+    reporter_id = employees[0]
+    service.submit_pending_notice(
+        reporter_id,
+        pending_count=32,
+        remarks="End-of-shift total.",
+        pc_name="notice-pc",
+        submitted_at=datetime(2026, 8, 24, 20, 0, tzinfo=IST),
+    )
+    first_batch = service.auto_assign_pending_notice(
+        employees,
+        actor_role="observer",
+        actor_name="Notice Observer",
+        assignment_date="2026-08-24",
+    )
+
+    assert first_batch["total"] == 32
+    assert sorted(first_batch["allocations"].values()) == [6, 6, 6, 7, 7]
+
+    assigned = service.list_pending_notice_assignments(
+        status_filter="assigned",
+        assignment_date="2026-08-24",
+    )
+    assert len(assigned) == 32
+    for assignment_id in assigned.head(25)["id"].tolist():
+        service.update_pending_notice_assignment(
+            int(assignment_id),
+            status="completed",
+            actor_role="admin",
+            actor_name="Admin",
+        )
+    for assignment_id in assigned.tail(7)["id"].tolist():
+        service.update_pending_notice_assignment(
+            int(assignment_id),
+            status="pending",
+            actor_role="admin",
+            actor_name="Admin",
+            remarks="Leave pending for the next shift.",
+        )
+
+    service.submit_pending_notice(
+        reporter_id,
+        pending_count=43,
+        remarks="Next day's new pending.",
+        pc_name="notice-pc",
+        submitted_at=datetime(2026, 8, 25, 20, 0, tzinfo=IST),
+    )
+    metrics = service.get_pending_notice_metrics("2026-08-25")
+
+    assert metrics["new_pending"] == 43
+    assert metrics["carry_forward"] == 7
+    assert metrics["ready_to_assign"] == 50
+    assert metrics["completed"] == 25
+
+    second_batch = service.auto_assign_pending_notice(
+        employees,
+        actor_role="observer",
+        actor_name="Notice Observer",
+        assignment_date="2026-08-25",
+    )
+    assert second_batch["total"] == 50
+    assert second_batch["new_pending"] == 43
+    assert second_batch["carry_forward"] == 7
+    assert sorted(second_batch["allocations"].values()) == [10, 10, 10, 10, 10]
+
+
+def test_notice_pending_remainder_goes_to_lowest_historical_totals(tmp_path):
+    service = AttendanceService(tmp_path / "attendance.sqlite")
+    employees = [
+        service.add_user(
+            name,
+            "outsource",
+            mobile,
+            department="Notice",
+        )
+        for name, mobile in [
+            ("High Total", "9000000201"),
+            ("Middle Total", "9000000202"),
+            ("Low Total", "9000000203"),
+        ]
+    ]
+    service.submit_pending_notice(
+        employees[0],
+        pending_count=9,
+        remarks="Historical work.",
+        pc_name="history-pc",
+        submitted_at=datetime(2026, 8, 23, 20, 0, tzinfo=IST),
+    )
+    service.auto_assign_pending_notice(
+        employees,
+        actor_role="observer",
+        actor_name="Observer",
+        assignment_date="2026-08-23",
+    )
+    prior = service.list_pending_notice_assignments(
+        assignment_date="2026-08-23",
+        status_filter="assigned",
+    )
+    by_employee = {
+        user_id: frame for user_id, frame in prior.groupby("assignee_user_id")
+    }
+    completion_targets = {
+        employees[0]: 3,
+        employees[1]: 2,
+        employees[2]: 1,
+    }
+    for user_id, frame in by_employee.items():
+        completed_count = completion_targets[int(user_id)]
+        for assignment_id in frame.head(completed_count)["id"].tolist():
+            service.update_pending_notice_assignment(
+                int(assignment_id), "completed", "admin", "Admin"
+            )
+        for assignment_id in frame.tail(len(frame) - completed_count)["id"].tolist():
+            service.update_pending_notice_assignment(
+                int(assignment_id),
+                "closed",
+                "admin",
+                "Admin",
+                remarks="Closed during historical setup.",
+            )
+
+    # Make handled totals 3, 2, and 1 by changing the setup-only closed rows
+    # back to superseded history and making their work items unavailable to carry.
+    with service._connect() as conn:
+        for user_id, handled_target in completion_targets.items():
+            rows = conn.execute(
+                """
+                SELECT id, item_id FROM pending_notice_assignments
+                WHERE assignee_user_id = ? AND status = 'closed'
+                ORDER BY id
+                """,
+                (user_id,),
+            ).fetchall()
+            for row in rows:
+                conn.execute(
+                    "UPDATE pending_notice_assignments SET status = 'superseded' WHERE id = ?",
+                    (row["id"],),
+                )
+                conn.execute(
+                    "UPDATE pending_notice_items SET status = 'completed' WHERE id = ?",
+                    (row["item_id"],),
+                )
+
+    service.submit_pending_notice(
+        employees[0],
+        pending_count=8,
+        remarks="New work for fairness check.",
+        pc_name="fair-pc",
+        submitted_at=datetime(2026, 8, 24, 20, 0, tzinfo=IST),
+    )
+    result = service.auto_assign_pending_notice(
+        employees,
+        actor_role="observer",
+        actor_name="Observer",
+        assignment_date="2026-08-24",
+    )
+
+    assert result["allocations"] == {
+        "Low Total": 3,
+        "Middle Total": 3,
+        "High Total": 2,
+    }
+
+
+def test_notice_assignment_status_remarks_and_admin_manual_reassignment(tmp_path):
+    service = AttendanceService(tmp_path / "attendance.sqlite")
+    first_notice = service.add_user(
+        "First Notice",
+        "outsource",
+        "9000000301",
+        department="Notice",
+    )
+    second_notice = service.add_user(
+        "Second Notice",
+        "outsource",
+        "9000000302",
+        department="Notice",
+    )
+    calling = service.add_user(
+        "Calling Only",
+        "outsource",
+        "9000000303",
+        department="Calling",
+    )
+    service.submit_pending_notice(
+        first_notice,
+        pending_count=2,
+        remarks="Two pending.",
+        pc_name="pc-one",
+        submitted_at=datetime(2026, 8, 24, 20, 0, tzinfo=IST),
+    )
+    service.auto_assign_pending_notice(
+        [first_notice],
+        actor_role="observer",
+        actor_name="Observer",
+        assignment_date="2026-08-24",
+    )
+    assignments = service.list_pending_notice_assignments(status_filter="assigned")
+
+    with pytest.raises(ValueError, match="Remarks are required"):
+        service.update_pending_notice_assignment(
+            int(assignments.iloc[0]["id"]),
+            "closed",
+            "outsource",
+            "First Notice",
+            employee_user_id=first_notice,
+        )
+
+    service.update_pending_notice_assignment(
+        int(assignments.iloc[0]["id"]),
+        "closed",
+        "outsource",
+        "First Notice",
+        remarks="Notice cannot be processed.",
+        employee_user_id=first_notice,
+    )
+    item_id = int(assignments.iloc[1]["item_id"])
+    new_assignment = service.admin_assign_pending_notice_item(
+        item_id,
+        second_notice,
+        actor_name="Admin",
+        assignment_date="2026-08-24",
+    )
+    current = service.list_pending_notice_assignments(status_filter="assigned")
+
+    assert current["id"].tolist() == [new_assignment]
+    assert current.iloc[0]["assignee_user_id"] == second_notice
+    with pytest.raises(ValueError, match="active Notice employee"):
+        service.admin_assign_pending_notice_item(
+            item_id,
+            calling,
+            actor_name="Admin",
+            assignment_date="2026-08-24",
+        )

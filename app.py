@@ -9,12 +9,14 @@ from src.outsource_attendance import (
     render_attendance_observer_page,
     render_outsource_login_page,
 )
+from src.notice_pending import render_notice_pending_page
 
 
 PAGES = {
     "Outsource Login": render_outsource_login_page,
     "Observer Desk": render_attendance_observer_page,
     "Admin Panel": render_attendance_admin_page,
+    "Notice Pending": render_notice_pending_page,
 }
 
 
