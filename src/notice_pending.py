@@ -17,7 +17,7 @@ from src.outsource_attendance import (
     _clean_department,
     _clean_name,
     _is_notice_department,
-    _render_auth_status,
+    _logout_authenticated_role,
     classify_shift,
     get_attendance_service,
     now_ist,
@@ -27,9 +27,9 @@ from src.outsource_attendance import (
 
 NOTICE_ROLES = ["Employee", "Observer", "Admin"]
 NOTICE_ROLE_LABELS = {
-    "Employee": "Employee - Submit and complete",
-    "Observer": "Observer - Review and distribute",
-    "Admin": "Admin - Full control",
+    "Employee": "Employee Desk",
+    "Observer": "Observer Desk",
+    "Admin": "Admin Desk",
 }
 STATUS_LABELS = {
     "assigned": "Assigned",
@@ -48,11 +48,11 @@ def _render_notice_theme() -> None:
         @import url('https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&display=swap');
 
         .stApp {
-            background: #f5f6f5;
+            background: #f4f1f6;
         }
         .stApp [data-testid="stMainBlockContainer"] {
-            max-width: 1380px;
-            padding-top: 0.8rem;
+            max-width: 1320px;
+            padding-top: 2.5rem;
         }
         .stApp [data-testid="stMainBlockContainer"] p,
         .stApp [data-testid="stMainBlockContainer"] label,
@@ -62,89 +62,231 @@ def _render_notice_theme() -> None:
         .stApp [data-testid="stMainBlockContainer"] [data-baseweb="select"] * {
             font-family: 'DM Sans', Arial, sans-serif !important;
         }
+        .stApp [data-testid="stMainBlockContainer"] strong,
+        .stApp [data-testid="stMainBlockContainer"] small,
+        .stApp [data-testid="stMainBlockContainer"] div[data-testid="stMetric"] * {
+            font-family: 'DM Sans', Arial, sans-serif !important;
+        }
         .stApp h1::after { display: none !important; }
-        .notice-hero {
-            padding: 0.85rem 1.1rem;
-            border-left: 5px solid #3a9b72;
+
+        .stApp [data-testid="stSidebar"] {
+            background: #26172f !important;
+            border-right: 1px solid #3c2947 !important;
+            box-shadow: 14px 0 36px rgba(31, 18, 38, 0.16) !important;
+        }
+        .stApp [data-testid="stSidebar"] h1,
+        .stApp [data-testid="stSidebar"] h2,
+        .stApp [data-testid="stSidebar"] h3,
+        .stApp [data-testid="stSidebar"] p,
+        .stApp [data-testid="stSidebar"] label,
+        .stApp [data-testid="stSidebar"] button,
+        .stApp [data-testid="stSidebar"] strong,
+        .stApp [data-testid="stSidebar"] small {
+            font-family: 'DM Sans', Arial, sans-serif !important;
+        }
+        .stApp [data-testid="stSidebar"] h1,
+        .stApp [data-testid="stSidebar"] h2,
+        .stApp [data-testid="stSidebar"] h3 {
+            color: #ffffff !important;
+        }
+        .stApp [data-testid="stSidebar"] [data-testid="stCaptionContainer"] {
+            display: none !important;
+        }
+        .stApp [data-testid="stSidebar"] .attendance-accent-line {
+            display: none !important;
+        }
+        .stApp [data-testid="stSidebar"] hr {
+            border-color: rgba(255, 255, 255, 0.13) !important;
+            margin: 0.8rem 0 !important;
+        }
+        .stApp [data-testid="stSidebar"] div[role="radiogroup"] {
+            display: grid !important;
+            grid-template-columns: 1fr !important;
+            gap: 0.25rem !important;
+            width: 100% !important;
+        }
+        .stApp [data-testid="stSidebar"] div[role="radiogroup"] label,
+        .stApp [data-testid="stSidebar"] .st-key-main_navigation div[role="radiogroup"] label {
+            width: 100% !important;
+            min-height: 40px !important;
+            padding: 0.55rem 0.7rem !important;
+            margin: 0 !important;
+            border: 0 !important;
+            border-left: 3px solid transparent !important;
+            border-radius: 6px !important;
+            background: transparent !important;
+            box-shadow: none !important;
+            transform: none !important;
+        }
+        .stApp [data-testid="stSidebar"] div[role="radiogroup"] label p,
+        .stApp [data-testid="stSidebar"] .st-key-main_navigation div[role="radiogroup"] label p {
+            color: #d9d0dd !important;
+            font-size: 0.88rem !important;
+            font-weight: 500 !important;
+        }
+        .stApp [data-testid="stSidebar"] div[role="radiogroup"] label:hover,
+        .stApp [data-testid="stSidebar"] .st-key-main_navigation div[role="radiogroup"] label:hover {
+            background: #34233d !important;
+            border-left-color: #8d718f !important;
+            box-shadow: none !important;
+            transform: none !important;
+        }
+        .stApp [data-testid="stSidebar"] div[role="radiogroup"] label:has(input:checked),
+        .stApp [data-testid="stSidebar"] .st-key-main_navigation div[role="radiogroup"] label:has(input:checked) {
+            background: #e56f51 !important;
+            border-left-color: #ffc0aa !important;
+            box-shadow: none !important;
+            transform: none !important;
+        }
+        .stApp [data-testid="stSidebar"] div[role="radiogroup"] label:has(input:checked) p {
+            color: #ffffff !important;
+            font-weight: 700 !important;
+        }
+        .notice-sidebar-brand {
+            display: grid;
+            grid-template-columns: 38px 1fr;
+            gap: 0.7rem;
+            align-items: center;
+            padding: 0.85rem 0.75rem;
+            margin: 0.2rem 0 0.75rem;
+            border: 1px solid rgba(255, 255, 255, 0.12);
+            border-radius: 9px;
+            background: rgba(255, 255, 255, 0.055);
+        }
+        .notice-sidebar-brand > span,
+        .notice-sidebar-account > span {
+            display: grid;
+            place-items: center;
+            width: 38px;
+            height: 38px;
             border-radius: 8px;
             color: #ffffff;
-            background: #202826;
+            background: #e56f51;
+            font: 700 0.82rem/1 'DM Sans', Arial, sans-serif;
+        }
+        .notice-sidebar-brand strong,
+        .notice-sidebar-account strong {
+            display: block;
+            color: #ffffff !important;
+            font-size: 0.9rem;
+            line-height: 1.2;
+        }
+        .notice-sidebar-brand small,
+        .notice-sidebar-account small {
+            display: block;
+            color: #ad9fb4 !important;
+            font-size: 0.72rem;
+            margin-top: 0.15rem;
+        }
+        .notice-sidebar-label {
+            margin: 0.9rem 0 0.35rem;
+            color: #a998b1;
+            font: 700 0.66rem/1 'DM Sans', Arial, sans-serif;
+            letter-spacing: 0.12em;
+            text-transform: uppercase;
+        }
+        .notice-sidebar-account {
+            display: grid;
+            grid-template-columns: 38px 1fr;
+            gap: 0.7rem;
+            align-items: center;
+            padding: 0.75rem;
+            margin: 1rem 0 0.5rem;
+            border: 1px solid rgba(255, 255, 255, 0.12);
+            border-radius: 9px;
+            background: #201327;
+        }
+        .stApp [data-testid="stSidebar"] .stButton > button {
+            min-height: 38px !important;
+            border: 1px solid rgba(255, 255, 255, 0.18) !important;
+            background: transparent !important;
+            color: #e8e0eb !important;
+            box-shadow: none !important;
+        }
+        .stApp [data-testid="stSidebar"] .stButton > button:hover {
+            border-color: #e56f51 !important;
+            background: #34233d !important;
+            color: #ffffff !important;
+        }
+
+        .notice-hero {
+            padding: 0.25rem 0 0.85rem;
+            border: 0;
+            border-bottom: 1px solid #ddd5e1;
+            border-radius: 0;
+            color: #281632;
+            background: transparent;
             box-shadow: none;
-            margin-bottom: 0.7rem;
+            margin-bottom: 1rem;
         }
         .notice-kicker {
             font: 700 0.72rem/1.2 'DM Sans', Arial, sans-serif;
             letter-spacing: 0.13em;
             text-transform: uppercase;
-            color: #9bd7b9;
+            color: #d45e43;
             margin-bottom: 0.25rem;
         }
         .notice-hero h1 {
-            font: 700 clamp(1.3rem, 2vw, 1.65rem)/1.1 'DM Sans', Arial, sans-serif !important;
-            color: #ffffff !important;
+            font: 700 clamp(1.35rem, 2vw, 1.75rem)/1.1 'DM Sans', Arial, sans-serif !important;
+            color: #281632 !important;
             margin: 0;
             padding: 0;
         }
         .notice-hero p {
-            color: #d9dfdc !important;
+            color: #756c79 !important;
             max-width: 850px;
             margin: 0.3rem 0 0;
             font-size: 0.85rem;
         }
         .notice-heading { margin: 0.3rem 0 0.8rem; }
         .notice-heading small {
-            color: #28745b;
+            color: #d45e43;
             font: 700 0.7rem/1 'DM Sans', Arial, sans-serif;
             letter-spacing: 0.1em;
             text-transform: uppercase;
         }
         .notice-heading h2 {
-            color: #202826;
+            color: #281632;
             font: 700 1.05rem/1.2 'DM Sans', Arial, sans-serif !important;
             margin: 0.2rem 0;
         }
         .notice-heading p {
-            color: #68736e !important;
+            color: #756c79 !important;
             font-size: 0.82rem;
             margin: 0;
         }
         .stApp div[data-testid="stForm"] {
-            border: 1px solid #d9dfdc !important;
-            border-top: 1px solid #d9dfdc !important;
-            border-radius: 8px !important;
+            border: 1px solid #ddd5e1 !important;
+            border-top: 1px solid #ddd5e1 !important;
+            border-radius: 10px !important;
             background: #ffffff !important;
-            box-shadow: none !important;
+            box-shadow: 0 10px 28px rgba(54, 34, 63, 0.06) !important;
         }
         .stApp div[data-testid="stMetric"] {
-            border: 1px solid #d9dfdc !important;
-            border-top: 1px solid #d9dfdc !important;
-            border-radius: 8px !important;
-            box-shadow: none !important;
+            border: 1px solid #ddd5e1 !important;
+            border-top: 1px solid #ddd5e1 !important;
+            border-radius: 10px !important;
+            background: #ffffff !important;
+            box-shadow: 0 8px 22px rgba(54, 34, 63, 0.055) !important;
         }
         .stApp .stButton > button,
         .stApp div[data-testid="stFormSubmitButton"] > button {
-            border-color: #28745b !important;
-            background: #28745b !important;
+            border-color: #e56f51 !important;
+            background: #e56f51 !important;
             color: #ffffff !important;
             border-radius: 6px !important;
             box-shadow: none !important;
         }
         .stApp .stButton > button:hover,
         .stApp div[data-testid="stFormSubmitButton"] > button:hover {
-            border-color: #1f5d48 !important;
-            background: #1f5d48 !important;
+            border-color: #c95239 !important;
+            background: #c95239 !important;
         }
-        .stApp .st-key-notice_pending_portal div[role="radiogroup"] {
-            display: grid;
-            grid-template-columns: repeat(3, minmax(0, 1fr));
-            gap: 0.65rem;
-        }
-        .stApp .st-key-notice_pending_portal div[role="radiogroup"] label {
-            min-height: 50px;
-            justify-content: center;
-            border: 1px solid #cfd6d2;
-            border-radius: 6px;
-            font-weight: 600;
+        .stApp [data-testid="stMainBlockContainer"] div[data-baseweb="input"] > div:focus-within,
+        .stApp [data-testid="stMainBlockContainer"] div[data-baseweb="select"] > div:focus-within,
+        .stApp [data-testid="stMainBlockContainer"] textarea:focus {
+            border-color: #e56f51 !important;
+            box-shadow: 0 0 0 3px rgba(229, 111, 81, 0.12) !important;
         }
         .notice-status {
             display: inline-block;
@@ -157,7 +299,7 @@ def _render_notice_theme() -> None:
         .notice-status-completed { background: #def3e6; color: #17633d; }
         .notice-status-closed { background: #f8dddd; color: #8d2929; }
         @media (max-width: 780px) {
-            .stApp .st-key-notice_pending_portal div[role="radiogroup"] { grid-template-columns: 1fr; }
+            .stApp [data-testid="stMainBlockContainer"] { padding-top: 2.5rem; }
         }
         </style>
         """,
@@ -197,6 +339,22 @@ def _render_status_label(status: str) -> None:
 def _render_empty_state(message: str) -> None:
     with st.container(border=True):
         st.caption(message)
+
+
+def _render_notice_account(auth: dict[str, Any], role: str) -> None:
+    role_label = "Employee" if role == "outsource" else role.title()
+    with st.sidebar:
+        st.markdown(
+            f"""
+            <div class="notice-sidebar-account">
+                <span>{escape(_display_text(auth.get('name'))[:1].upper())}</span>
+                <div><strong>{escape(_display_text(auth.get('name')))}</strong><small>{role_label}</small></div>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+        if st.button("Sign out", use_container_width=True, key=f"{role}_logout"):
+            _logout_authenticated_role(role)
 
 
 def _render_ack_cards(
@@ -366,7 +524,6 @@ def _require_notice_user_auth(
     session_key = _auth_key(role)
     auth = st.session_state.get(session_key)
     if auth:
-        _render_auth_status(auth, role)
         if not _is_notice_department(_notice_auth_department(auth)):
             st.error("This page is restricted to Notice department users.")
             return None
@@ -430,7 +587,6 @@ def _require_notice_admin_auth(service: AttendanceService) -> dict[str, Any] | N
     session_key = _auth_key("admin")
     auth = st.session_state.get(session_key)
     if auth:
-        _render_auth_status(auth, "admin")
         return auth
 
     _notice_heading(
@@ -455,7 +611,12 @@ def _require_notice_admin_auth(service: AttendanceService) -> dict[str, Any] | N
     return None
 
 
-def _render_employee_dashboard(service: AttendanceService, auth: dict[str, Any]) -> None:
+def _render_employee_dashboard(
+    service: AttendanceService,
+    auth: dict[str, Any],
+    employee_view: str = "Submit Pending ACK",
+    record_view: str = "ACKs I Submitted",
+) -> None:
     employee_id = int(auth["id"])
     employee_name = str(auth["name"])
     current_time = now_ist()
@@ -479,18 +640,6 @@ def _render_employee_dashboard(service: AttendanceService, auth: dict[str, Any])
     metric_columns[0].metric("Assigned to me", len(assigned))
     metric_columns[1].metric("Returned to queue", len(pending_as_is))
     metric_columns[2].metric("Handled by me", len(completed) + len(closed))
-
-    employee_view = st.radio(
-        "What do you need to do?",
-        options=["Submit Pending ACK", "My Assigned Work", "My Records"],
-        format_func=lambda value: {
-            "Submit Pending ACK": "Submit Pending ACK",
-            "My Assigned Work": f"My Assigned Work ({len(assigned)})",
-            "My Records": "My Records",
-        }[value],
-        horizontal=True,
-        key=f"notice_employee_view_{employee_id}",
-    )
 
     if employee_view == "Submit Pending ACK":
         _notice_heading(
@@ -682,12 +831,6 @@ def _render_employee_dashboard(service: AttendanceService, auth: dict[str, Any])
             "My records",
             "Find submissions and finished work by date",
             "Every ACK is shown beside its remarks; no spreadsheet scanning is required.",
-        )
-        record_view = st.radio(
-            "Record type",
-            options=["ACKs I Submitted", "Work I Handled"],
-            horizontal=True,
-            key=f"notice_employee_record_view_{employee_id}",
         )
         if record_view == "ACKs I Submitted":
             reports = service.list_pending_notice_submissions(
@@ -944,6 +1087,7 @@ def _render_management_dashboard(
     service: AttendanceService,
     auth: dict[str, Any],
     actor_role: str,
+    management_view: str = "Review Submissions",
 ) -> None:
     identity_col, date_col = st.columns([0.62, 0.38])
     with identity_col:
@@ -965,18 +1109,6 @@ def _render_management_dashboard(
     metric_columns[1].metric("New on this date", metrics["new_pending"])
     metric_columns[2].metric("Carried from earlier", metrics["carry_forward"])
     metric_columns[3].metric("Already assigned", metrics["assigned_today"])
-
-    management_view = st.radio(
-        "Open desk",
-        options=["Review Submissions", "Distribute Queue", "Track Work"],
-        format_func=lambda value: {
-            "Review Submissions": f"Review Submissions ({metrics['submitted_today']} ACKs)",
-            "Distribute Queue": f"Distribute Queue ({metrics['ready_to_assign']} ready)",
-            "Track Work": f"Track Work ({metrics['outstanding']} open)",
-        }[value],
-        horizontal=True,
-        key=f"notice_{actor_role}_management_view",
-    )
 
     if management_view == "Review Submissions":
         reports = service.list_pending_notice_submissions(submission_date=selected_date)
@@ -1086,6 +1218,25 @@ def render_notice_pending_page() -> None:
     """Render the Notice-only pending workflow as a standalone app route."""
     _render_notice_theme()
     service = get_attendance_service()
+    with st.sidebar:
+        st.markdown(
+            """
+            <div class="notice-sidebar-brand">
+                <span>NP</span>
+                <div><strong>Notice Operations</strong><small>ACK workflow</small></div>
+            </div>
+            <div class="notice-sidebar-label">Workspace</div>
+            """,
+            unsafe_allow_html=True,
+        )
+        portal = st.radio(
+            "Notice workspace",
+            options=NOTICE_ROLES,
+            format_func=lambda value: NOTICE_ROLE_LABELS[value],
+            label_visibility="collapsed",
+            key="notice_pending_portal",
+        )
+
     st.markdown(
         """
         <div class="notice-hero">
@@ -1097,23 +1248,63 @@ def render_notice_pending_page() -> None:
         unsafe_allow_html=True,
     )
 
-    portal = st.radio(
-        "Choose your workspace",
-        options=NOTICE_ROLES,
-        format_func=lambda value: NOTICE_ROLE_LABELS[value],
-        horizontal=True,
-        key="notice_pending_portal",
-    )
-
     if portal == "Employee":
         auth = _require_notice_user_auth(service, "outsource")
         if auth:
-            _render_employee_dashboard(service, auth)
+            with st.sidebar:
+                st.markdown(
+                    '<div class="notice-sidebar-label">Employee menu</div>',
+                    unsafe_allow_html=True,
+                )
+                employee_view = st.radio(
+                    "Employee menu",
+                    options=["Submit Pending ACK", "My Assigned Work", "My Records"],
+                    label_visibility="collapsed",
+                    key=f"notice_employee_view_{int(auth['id'])}",
+                )
+                record_view = "ACKs I Submitted"
+                if employee_view == "My Records":
+                    st.markdown(
+                        '<div class="notice-sidebar-label">Record view</div>',
+                        unsafe_allow_html=True,
+                    )
+                    record_view = st.radio(
+                        "Record view",
+                        options=["ACKs I Submitted", "Work I Handled"],
+                        label_visibility="collapsed",
+                        key=f"notice_employee_record_view_{int(auth['id'])}",
+                    )
+            _render_notice_account(auth, "outsource")
+            _render_employee_dashboard(service, auth, employee_view, record_view)
     elif portal == "Observer":
         auth = _require_notice_user_auth(service, "observer")
         if auth:
-            _render_management_dashboard(service, auth, "observer")
+            with st.sidebar:
+                st.markdown(
+                    '<div class="notice-sidebar-label">Operations</div>',
+                    unsafe_allow_html=True,
+                )
+                management_view = st.radio(
+                    "Observer menu",
+                    options=["Review Submissions", "Distribute Queue", "Track Work"],
+                    label_visibility="collapsed",
+                    key="notice_observer_management_view",
+                )
+            _render_notice_account(auth, "observer")
+            _render_management_dashboard(service, auth, "observer", management_view)
     else:
         auth = _require_notice_admin_auth(service)
         if auth:
-            _render_management_dashboard(service, auth, "admin")
+            with st.sidebar:
+                st.markdown(
+                    '<div class="notice-sidebar-label">Operations</div>',
+                    unsafe_allow_html=True,
+                )
+                management_view = st.radio(
+                    "Admin menu",
+                    options=["Review Submissions", "Distribute Queue", "Track Work"],
+                    label_visibility="collapsed",
+                    key="notice_admin_management_view",
+                )
+            _render_notice_account(auth, "admin")
+            _render_management_dashboard(service, auth, "admin", management_view)
