@@ -45,8 +45,6 @@ def _render_notice_theme() -> None:
     st.markdown(
         """
         <style>
-        @import url('https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&display=swap');
-
         .stApp {
             background: #f4f1f6;
         }
@@ -298,8 +296,453 @@ def _render_notice_theme() -> None:
         .notice-status-pending { background: #fff3cd; color: #7a5610; }
         .notice-status-completed { background: #def3e6; color: #17633d; }
         .notice-status-closed { background: #f8dddd; color: #8d2929; }
+
+        /* Notice uses its own product language and deliberately does not inherit
+           the attendance typography, cards, or colour treatment. */
+        html body .stApp,
+        html body .stApp [data-testid="stMainBlockContainer"],
+        html body .stApp [data-testid="stMainBlockContainer"] p,
+        html body .stApp [data-testid="stMainBlockContainer"] label,
+        html body .stApp [data-testid="stMainBlockContainer"] input,
+        html body .stApp [data-testid="stMainBlockContainer"] textarea,
+        html body .stApp [data-testid="stMainBlockContainer"] button,
+        html body .stApp [data-testid="stMainBlockContainer"] h1,
+        html body .stApp [data-testid="stMainBlockContainer"] h2,
+        html body .stApp [data-testid="stMainBlockContainer"] h3,
+        html body .stApp [data-testid="stMainBlockContainer"] h4,
+        html body .stApp [data-testid="stMainBlockContainer"] strong,
+        html body .stApp [data-testid="stSidebar"] * {
+            font-family: "Segoe UI Variable Text", "Segoe UI", Arial, sans-serif !important;
+            letter-spacing: normal !important;
+        }
+        html body .stApp {
+            background: #f7f7f5 !important;
+            color: #202320 !important;
+        }
+        html body .stApp [data-testid="stMainBlockContainer"] {
+            max-width: 1480px !important;
+            padding: 3.25rem 2rem 4rem !important;
+        }
+        html body .stApp [data-testid="stSidebar"] {
+            background: #171918 !important;
+            border-right: 1px solid #2c302d !important;
+            box-shadow: none !important;
+        }
+        html body .stApp [data-testid="stSidebar"] div[role="radiogroup"] {
+            gap: 0.1rem !important;
+        }
+        html body .stApp [data-testid="stSidebar"] div[role="radiogroup"] label {
+            min-height: 36px !important;
+            padding: 0.45rem 0.65rem !important;
+            border: 0 !important;
+            border-left: 2px solid transparent !important;
+            border-radius: 4px !important;
+            background: transparent !important;
+        }
+        html body .stApp [data-testid="stSidebar"] div[role="radiogroup"] label > div:first-child {
+            display: none !important;
+        }
+        html body .stApp [data-testid="stSidebar"] div[role="radiogroup"] label p {
+            color: #aeb4af !important;
+            font-size: 0.83rem !important;
+            font-weight: 500 !important;
+        }
+        html body .stApp [data-testid="stSidebar"] div[role="radiogroup"] label:hover {
+            background: #202421 !important;
+            border-left-color: #4d5c52 !important;
+        }
+        html body .stApp [data-testid="stSidebar"] div[role="radiogroup"] label:has(input:checked) {
+            background: #252b27 !important;
+            border-left-color: #79c99a !important;
+        }
+        html body .stApp [data-testid="stSidebar"] .st-key-main_navigation div[role="radiogroup"] label:has(input:checked) {
+            background: #252b27 !important;
+            border-left-color: #79c99a !important;
+        }
+        html body .stApp [data-testid="stSidebar"] div[role="radiogroup"] label:has(input:checked) p {
+            color: #f1f5f2 !important;
+            font-weight: 600 !important;
+        }
+        html body .stApp [data-testid="stSidebar"] .st-key-main_navigation div[role="radiogroup"] label:has(input:checked) p {
+            color: #f1f5f2 !important;
+        }
+        html body .notice-sidebar-brand {
+            grid-template-columns: 32px 1fr;
+            gap: 0.65rem;
+            padding: 0.9rem 0.65rem 0.65rem;
+            margin: 0.7rem 0 0.35rem;
+            border: 0;
+            border-top: 1px solid #303431;
+            border-radius: 0;
+            background: transparent;
+        }
+        html body .notice-sidebar-brand > span,
+        html body .notice-sidebar-account > span {
+            width: 32px;
+            height: 32px;
+            border-radius: 6px;
+            color: #152019;
+            background: #79c99a;
+            font-size: 0.72rem;
+        }
+        html body .notice-sidebar-brand strong,
+        html body .notice-sidebar-account strong {
+            font-size: 0.84rem !important;
+            font-weight: 600 !important;
+        }
+        html body .notice-sidebar-brand small,
+        html body .notice-sidebar-account small {
+            color: #858d87 !important;
+            font-size: 0.68rem !important;
+        }
+        html body .notice-sidebar-label {
+            color: #6f7871;
+            font-size: 0.62rem;
+            font-weight: 600;
+            letter-spacing: 0.08em !important;
+        }
+        html body .notice-sidebar-account {
+            grid-template-columns: 32px 1fr;
+            padding: 0.65rem;
+            border: 1px solid #303431;
+            border-radius: 6px;
+            background: #1d201e;
+        }
+        html body .stApp [data-testid="stSidebar"] .stButton > button {
+            min-height: 34px !important;
+            border: 1px solid #363b37 !important;
+            border-radius: 4px !important;
+            background: #1d201e !important;
+            color: #aeb4af !important;
+        }
+        html body .stApp [data-testid="stSidebar"] .stButton > button:hover {
+            border-color: #79c99a !important;
+            background: #252b27 !important;
+            color: #ffffff !important;
+        }
+        html body .notice-hero {
+            padding: 0 0 0.85rem;
+            margin-bottom: 0.85rem;
+            border-bottom: 1px solid #dedfda;
+        }
+        html body .notice-kicker {
+            color: #638672;
+            font-size: 0.68rem;
+            font-weight: 600;
+            letter-spacing: 0.08em !important;
+        }
+        html body .notice-hero h1 {
+            color: #1d211e !important;
+            font-size: 1.35rem !important;
+            font-weight: 650 !important;
+            letter-spacing: -0.02em !important;
+        }
+        html body .notice-hero p {
+            color: #727872 !important;
+            font-size: 0.8rem;
+        }
+        html body .notice-heading {
+            display: grid;
+            grid-template-columns: 1fr auto;
+            gap: 0.75rem;
+            align-items: end;
+            margin: 0.6rem 0 0.45rem;
+        }
+        html body .notice-heading small {
+            grid-column: 2;
+            grid-row: 1 / span 2;
+            align-self: center;
+            padding: 0.22rem 0.45rem;
+            border: 1px solid #d9ddd9;
+            border-radius: 999px;
+            color: #687169 !important;
+            background: #f0f2ef;
+            font-size: 0.62rem !important;
+            font-weight: 600 !important;
+            letter-spacing: 0.04em !important;
+            text-transform: none;
+        }
+        html body .notice-heading h2 {
+            grid-column: 1;
+            grid-row: 1;
+            margin: 0;
+            color: #202320 !important;
+            font-size: 1rem !important;
+            font-weight: 650 !important;
+            letter-spacing: -0.01em !important;
+        }
+        html body .notice-heading p {
+            grid-column: 1;
+            grid-row: 2;
+            margin: 0.12rem 0 0;
+            color: #747a74 !important;
+            font-size: 0.78rem;
+        }
+        html body .stApp div[data-testid="stForm"],
+        html body .stApp div[data-testid="stMetric"] {
+            border: 1px solid #dfe1dc !important;
+            border-radius: 7px !important;
+            background: #ffffff !important;
+            box-shadow: none !important;
+        }
+        html body .stApp .stButton > button,
+        html body .stApp div[data-testid="stFormSubmitButton"] > button {
+            min-height: 36px !important;
+            border-color: #252a26 !important;
+            border-radius: 5px !important;
+            background: #252a26 !important;
+            color: #ffffff !important;
+            font-weight: 600 !important;
+        }
+        html body .stApp [data-testid="stMainBlockContainer"] .stButton > button p,
+        html body .stApp [data-testid="stMainBlockContainer"] div[data-testid="stFormSubmitButton"] > button p {
+            color: #ffffff !important;
+            font-family: "Segoe UI Variable Text", "Segoe UI", Arial, sans-serif !important;
+        }
+        html body .stApp .stButton > button:hover,
+        html body .stApp div[data-testid="stFormSubmitButton"] > button:hover {
+            border-color: #3f7053 !important;
+            background: #3f7053 !important;
+        }
+        html body .stApp [data-testid="stMainBlockContainer"] div[data-baseweb="input"] > div:focus-within,
+        html body .stApp [data-testid="stMainBlockContainer"] div[data-baseweb="select"] > div:focus-within,
+        html body .stApp [data-testid="stMainBlockContainer"] textarea:focus {
+            border-color: #5ca97c !important;
+            box-shadow: 0 0 0 2px rgba(92, 169, 124, 0.13) !important;
+        }
+        html body .stApp [data-testid="stMainBlockContainer"] code {
+            font-family: "Cascadia Mono", Consolas, monospace !important;
+        }
+        html body .notice-hero *,
+        html body .notice-heading *,
+        html body .notice-context-line *,
+        html body .notice-kpi-strip *,
+        html body .notice-worklist *,
+        html body .notice-person-groups *,
+        html body .notice-people-ledger *,
+        html body .notice-empty {
+            font-family: "Segoe UI Variable Text", "Segoe UI", Arial, sans-serif !important;
+            letter-spacing: normal !important;
+        }
+        .notice-context-line {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 0.35rem 0.9rem;
+            align-items: center;
+            margin: 0.1rem 0 0.7rem;
+            color: #6f766f;
+            font-size: 0.76rem;
+        }
+        .notice-context-line strong { color: #313631; font-weight: 600; }
+        .notice-kpi-strip {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+            overflow: hidden;
+            margin: 0.45rem 0 0.85rem;
+            border: 1px solid #dde0da;
+            border-radius: 7px;
+            background: #ffffff;
+        }
+        .notice-kpi {
+            min-width: 0;
+            padding: 0.65rem 0.85rem;
+            border-right: 1px solid #e7e9e4;
+        }
+        .notice-kpi:last-child { border-right: 0; }
+        .notice-kpi span {
+            display: block;
+            overflow: hidden;
+            color: #737a73;
+            font-size: 0.7rem;
+            white-space: nowrap;
+            text-overflow: ellipsis;
+        }
+        .notice-kpi strong {
+            display: block;
+            margin-top: 0.1rem;
+            color: #1f231f !important;
+            font-size: 1.15rem;
+            font-weight: 650;
+            line-height: 1.2;
+        }
+        .notice-worklist,
+        .notice-person-groups,
+        .notice-people-ledger {
+            overflow: hidden;
+            border: 1px solid #dfe1dc;
+            border-radius: 7px;
+            background: #ffffff;
+        }
+        .notice-list-head,
+        .notice-list-row {
+            display: grid;
+            grid-template-columns: minmax(145px, 0.85fr) minmax(280px, 2fr) minmax(210px, 1.15fr) 100px;
+            gap: 0.8rem;
+            align-items: center;
+        }
+        .notice-list-head {
+            padding: 0.48rem 0.75rem;
+            border-bottom: 1px solid #e3e5e0;
+            color: #7d847d;
+            background: #f3f4f1;
+            font-size: 0.64rem;
+            font-weight: 650;
+            letter-spacing: 0.04em !important;
+            text-transform: uppercase;
+        }
+        .notice-list-row {
+            min-height: 50px;
+            padding: 0.52rem 0.75rem;
+            border-bottom: 1px solid #eceee9;
+        }
+        .notice-list-row:last-child { border-bottom: 0; }
+        .notice-list-row:hover { background: #fafbf9; }
+        .notice-ack {
+            color: #1f5f3d;
+            font-family: "Cascadia Mono", Consolas, monospace !important;
+            font-size: 0.8rem;
+            font-weight: 650;
+            white-space: nowrap;
+        }
+        .notice-remark-main {
+            display: -webkit-box;
+            overflow: hidden;
+            color: #262a26;
+            font-size: 0.79rem;
+            line-height: 1.35;
+            -webkit-box-orient: vertical;
+            -webkit-line-clamp: 2;
+        }
+        .notice-remark-update {
+            display: block;
+            margin-top: 0.15rem;
+            color: #7b5c20;
+            font-size: 0.69rem;
+        }
+        .notice-list-context {
+            color: #737a73;
+            font-size: 0.69rem;
+            line-height: 1.45;
+        }
+        .notice-list-context strong { color: #3d433e !important; font-weight: 600; }
+        .notice-status-submitted { background: #edf1ed; color: #596159; }
+        .notice-person-section + .notice-person-section { border-top: 5px solid #f0f1ee; }
+        .notice-person-head {
+            display: flex;
+            gap: 0.7rem;
+            align-items: center;
+            min-height: 50px;
+            padding: 0.55rem 0.75rem;
+            border-bottom: 1px solid #e0e3dd;
+            background: #f7f8f5;
+        }
+        .notice-person-avatar {
+            display: grid;
+            flex: 0 0 30px;
+            place-items: center;
+            width: 30px;
+            height: 30px;
+            border-radius: 50%;
+            color: #244432;
+            background: #dcefe3;
+            font-size: 0.7rem;
+            font-weight: 700;
+        }
+        .notice-person-identity { min-width: 170px; }
+        .notice-person-identity strong {
+            display: block;
+            color: #202420 !important;
+            font-size: 0.82rem;
+            font-weight: 650;
+        }
+        .notice-person-identity small,
+        .notice-person-shift small {
+            display: block;
+            color: #777e77 !important;
+            font-size: 0.68rem;
+        }
+        .notice-person-shift { flex: 1; }
+        .notice-person-count {
+            padding: 0.18rem 0.48rem;
+            border-radius: 999px;
+            color: #31583f;
+            background: #e3f1e7;
+            font-size: 0.68rem;
+            font-weight: 650;
+            white-space: nowrap;
+        }
+        .notice-submission-head,
+        .notice-submission-row {
+            display: grid;
+            grid-template-columns: 140px 170px minmax(280px, 1fr);
+            gap: 0.8rem;
+            align-items: center;
+        }
+        .notice-submission-head {
+            padding: 0.38rem 0.75rem;
+            color: #818781;
+            background: #fbfcfa;
+            font-size: 0.62rem;
+            font-weight: 650;
+            text-transform: uppercase;
+        }
+        .notice-submission-row {
+            min-height: 43px;
+            padding: 0.45rem 0.75rem;
+            border-top: 1px solid #eceee9;
+        }
+        .notice-submission-row:hover { background: #fafbf9; }
+        .notice-helpline {
+            color: #303530;
+            font-size: 0.76rem;
+            font-weight: 600;
+        }
+        .notice-helpline small {
+            display: block;
+            margin-top: 0.08rem;
+            color: #858c85 !important;
+            font-size: 0.65rem;
+            font-weight: 400;
+        }
+        .notice-ledger-head,
+        .notice-ledger-row {
+            display: grid;
+            grid-template-columns: minmax(210px, 1.6fr) repeat(6, minmax(70px, 0.55fr));
+            gap: 0.5rem;
+            align-items: center;
+            padding: 0.48rem 0.7rem;
+        }
+        .notice-ledger-head {
+            color: #7c837c;
+            background: #f3f4f1;
+            font-size: 0.62rem;
+            font-weight: 650;
+            text-transform: uppercase;
+        }
+        .notice-ledger-row {
+            border-top: 1px solid #eceee9;
+            color: #4d544e;
+            font-size: 0.74rem;
+        }
+        .notice-ledger-row strong { color: #242824 !important; font-weight: 600; }
+        .notice-empty {
+            padding: 1.2rem;
+            border: 1px dashed #ced3cc;
+            border-radius: 7px;
+            color: #747b74;
+            background: #fafbf9;
+            font-size: 0.78rem;
+            text-align: center;
+        }
         @media (max-width: 780px) {
-            .stApp [data-testid="stMainBlockContainer"] { padding-top: 2.5rem; }
+            html body .stApp [data-testid="stMainBlockContainer"] { padding: 3.25rem 0.8rem 3rem !important; }
+            .notice-list-head { display: none; }
+            .notice-list-row { grid-template-columns: 1fr; gap: 0.25rem; }
+            .notice-submission-head { display: none; }
+            .notice-submission-row { grid-template-columns: 1fr; gap: 0.2rem; }
+            .notice-ledger-head { display: none; }
+            .notice-ledger-row { grid-template-columns: 1fr repeat(3, 1fr); }
+            .notice-kpi { border-bottom: 1px solid #e7e9e4; }
         }
         </style>
         """,
@@ -327,18 +770,45 @@ def _display_text(value: Any, fallback: str = "-") -> str:
     return cleaned or fallback
 
 
-def _render_status_label(status: str) -> None:
-    label = STATUS_LABELS.get(status, status.replace("_", " ").title())
-    css_status = status if status in {"assigned", "pending", "completed", "closed"} else "assigned"
+def _render_empty_state(message: str) -> None:
     st.markdown(
-        f'<span class="notice-status notice-status-{css_status}">{escape(label)}</span>',
+        f'<div class="notice-empty">{escape(message)}</div>',
         unsafe_allow_html=True,
     )
 
 
-def _render_empty_state(message: str) -> None:
-    with st.container(border=True):
-        st.caption(message)
+def _render_kpi_strip(items: list[tuple[str, Any]]) -> None:
+    cells = "".join(
+        f'<div class="notice-kpi"><span>{escape(str(label))}</span>'
+        f'<strong>{escape(str(value))}</strong></div>'
+        for label, value in items
+    )
+    st.markdown(
+        f'<div class="notice-kpi-strip">{cells}</div>',
+        unsafe_allow_html=True,
+    )
+
+
+def _notice_date_label(value: Any) -> str:
+    raw_value = _display_text(value, "")
+    if not raw_value:
+        return "-"
+    try:
+        return date.fromisoformat(raw_value[:10]).strftime("%d %b %Y")
+    except ValueError:
+        return raw_value
+
+
+def _status_badge_html(status: str) -> str:
+    clean_status = _display_text(status, "submitted").lower()
+    label = STATUS_LABELS.get(clean_status, clean_status.replace("_", " ").title())
+    css_status = clean_status if clean_status in {
+        "assigned", "pending", "completed", "closed"
+    } else "submitted"
+    return (
+        f'<span class="notice-status notice-status-{css_status}">'
+        f'{escape(label)}</span>'
+    )
 
 
 def _render_notice_account(auth: dict[str, Any], role: str) -> None:
@@ -363,12 +833,13 @@ def _render_ack_cards(
     *,
     limit: int = 50,
 ) -> None:
-    """Render ACK records as readable case cards instead of spreadsheet rows."""
+    """Render a dense work queue that remains practical with hundreds of ACKs."""
     if records.empty:
         _render_empty_state(empty_message)
         return
 
     visible = records.head(limit)
+    rendered_rows: list[str] = []
     for row in visible.to_dict("records"):
         acknowledgement_number = _display_text(
             row.get("source_acknowledgement_number")
@@ -382,65 +853,143 @@ def _render_ack_cards(
         employee_remarks = _display_text(row.get("remarks"), "") if "source_remarks" in row else ""
         status = _display_text(row.get("status"), "").lower()
 
-        with st.container(border=True):
-            ack_column, remarks_column = st.columns([0.28, 0.72])
-            with ack_column:
-                st.caption("ACK NUMBER")
-                st.markdown(f"#### `{acknowledgement_number}`")
-                if status:
-                    _render_status_label(status)
-            with remarks_column:
-                st.caption("REMARKS")
-                st.write(source_remarks)
-                if employee_remarks:
-                    st.caption("EMPLOYEE UPDATE")
-                    st.write(employee_remarks)
+        primary_context: list[str] = []
+        helpline = row.get("source_pc_name") or row.get("pc_name")
+        if _display_text(helpline, ""):
+            primary_context.append(
+                f'<strong>{escape(_display_text(helpline))}</strong>'
+            )
+        submitted_by = row.get("submitted_by_name") or row.get("outsource_name")
+        if _display_text(submitted_by, ""):
+            primary_context.append(f'By {escape(_display_text(submitted_by))}')
+        assignee = row.get("assignee_name")
+        if _display_text(assignee, ""):
+            primary_context.append(f'To {escape(_display_text(assignee))}')
 
-            metadata = []
-            helpline = row.get("source_pc_name") or row.get("pc_name")
-            if _display_text(helpline, ""):
-                metadata.append(f"Helpline: {_display_text(helpline)}")
-            source_date = row.get("submission_date")
-            if _display_text(source_date, ""):
-                metadata.append(f"Submitted: {_display_text(source_date)}")
-            submitted_by = row.get("submitted_by_name") or row.get("outsource_name")
-            if _display_text(submitted_by, ""):
-                metadata.append(f"By: {_display_text(submitted_by)}")
-            assignee = row.get("assignee_name")
-            if _display_text(assignee, ""):
-                metadata.append(f"Assigned to: {_display_text(assignee)}")
-            assignment_date = row.get("assignment_date")
-            if _display_text(assignment_date, ""):
-                metadata.append(f"Assignment date: {_display_text(assignment_date)}")
-            assigned_by = row.get("assigned_by")
-            if _display_text(assigned_by, ""):
-                metadata.append(f"Assigned by: {_display_text(assigned_by)}")
-            if metadata:
-                st.caption("  |  ".join(metadata))
+        secondary_context: list[str] = []
+        source_date = row.get("submission_date")
+        if _display_text(source_date, ""):
+            secondary_context.append(_notice_date_label(source_date))
+        shift_code = _display_text(row.get("shift_code"), "")
+        shift_name = _display_text(row.get("shift_name"), "")
+        if shift_code or shift_name:
+            secondary_context.append(
+                f"Shift {shift_code}{f' · {shift_name}' if shift_name else ''}"
+            )
+        assignment_date = row.get("assignment_date")
+        if _display_text(assignment_date, ""):
+            secondary_context.append(f"Assigned {_notice_date_label(assignment_date)}")
+        assigned_by = _display_text(row.get("assigned_by"), "")
+        if assigned_by:
+            secondary_context.append(f"By {assigned_by}")
+
+        update_html = ""
+        if employee_remarks:
+            update_html = (
+                '<span class="notice-remark-update">Update: '
+                f'{escape(employee_remarks)}</span>'
+            )
+        context_lines = []
+        if primary_context:
+            context_lines.append(" · ".join(primary_context))
+        if secondary_context:
+            context_lines.append(escape(" · ".join(secondary_context)))
+        context_html = "<br>".join(context_lines) or "-"
+        rendered_rows.append(
+            '<div class="notice-list-row">'
+            f'<div class="notice-ack">{escape(acknowledgement_number)}</div>'
+            f'<div><span class="notice-remark-main" title="{escape(source_remarks)}">'
+            f'{escape(source_remarks)}</span>{update_html}</div>'
+            f'<div class="notice-list-context">{context_html}</div>'
+            f'<div>{_status_badge_html(status or "submitted")}</div>'
+            '</div>'
+        )
+
+    st.markdown(
+        """
+        <div class="notice-worklist">
+            <div class="notice-list-head">
+                <div>ACK number</div><div>Remarks</div><div>Context</div><div>State</div>
+            </div>
+        """
+        + "".join(rendered_rows)
+        + "</div>",
+        unsafe_allow_html=True,
+    )
 
     remaining = len(records) - len(visible)
     if remaining > 0:
         st.caption(f"Showing the first {len(visible)} ACKs. {remaining} more match this view.")
 
 
-def _render_submission_roster(reports: pd.DataFrame) -> None:
+def _render_grouped_submissions(reports: pd.DataFrame) -> None:
     if reports.empty:
         _render_empty_state("No Notice employee submitted an ACK on this date.")
         return
-    grouped = (
-        reports.groupby(["outsource_user_id", "outsource_name"], as_index=False)["pending_count"]
-        .sum()
-        .sort_values("outsource_name", key=lambda values: values.str.casefold())
+
+    sorted_reports = reports.sort_values(
+        by=["outsource_name", "created_at", "id"],
+        ascending=[True, False, False],
+        key=lambda values: values.str.casefold() if values.name == "outsource_name" else values,
     )
-    rows = grouped.to_dict("records")
-    for start in range(0, len(rows), 3):
-        columns = st.columns(3)
-        for column, employee in zip(columns, rows[start:start + 3]):
-            submitted_count = int(employee["pending_count"])
-            with column:
-                with st.container(border=True):
-                    st.markdown(f"**{_display_text(employee['outsource_name'])}**")
-                    st.caption(f"{submitted_count} ACK(s) submitted")
+    sections: list[str] = []
+    for (_, employee_name), employee_reports in sorted_reports.groupby(
+        ["outsource_user_id", "outsource_name"],
+        sort=False,
+        dropna=False,
+    ):
+        clean_name = _display_text(employee_name)
+        initials = "".join(part[0] for part in clean_name.split()[:2]).upper() or "N"
+        dates = [
+            _notice_date_label(value)
+            for value in employee_reports["submission_date"].dropna().astype(str).unique()
+        ]
+        shift_labels: list[str] = []
+        for row in employee_reports.to_dict("records"):
+            shift_code = _display_text(row.get("shift_code"), "")
+            shift_name = _display_text(row.get("shift_name"), "")
+            shift_label = f"{shift_code}{f' · {shift_name}' if shift_name else ''}".strip()
+            if shift_label and shift_label not in shift_labels:
+                shift_labels.append(shift_label)
+
+        submission_rows: list[str] = []
+        for row in employee_reports.to_dict("records"):
+            helpline = _display_text(row.get("pc_name"))
+            shift_code = _display_text(row.get("shift_code"), "-")
+            acknowledgement_number = _display_text(row.get("acknowledgement_number"))
+            remarks = _display_text(row.get("remarks"))
+            submission_rows.append(
+                '<div class="notice-submission-row">'
+                f'<div class="notice-helpline">{escape(helpline)}'
+                f'<small>Shift {escape(shift_code)}</small></div>'
+                f'<div class="notice-ack">{escape(acknowledgement_number)}</div>'
+                f'<div class="notice-remark-main" title="{escape(remarks)}">'
+                f'{escape(remarks)}</div>'
+                '</div>'
+            )
+
+        submitted_count = int(employee_reports["pending_count"].sum())
+        sections.append(
+            '<section class="notice-person-section">'
+            '<div class="notice-person-head">'
+            f'<div class="notice-person-avatar">{escape(initials)}</div>'
+            f'<div class="notice-person-identity"><strong>{escape(clean_name)}</strong>'
+            f'<small>Date · {escape(", ".join(dates) or "-")}</small></div>'
+            f'<div class="notice-person-shift"><small>Shift · '
+            f'{escape(", ".join(shift_labels) or "-")}</small></div>'
+            f'<div class="notice-person-count">{submitted_count} ACKs</div>'
+            '</div>'
+            '<div class="notice-submission-head">'
+            '<div>Helpline</div><div>ACK number</div><div>Remarks</div>'
+            '</div>'
+            + "".join(submission_rows)
+            + '</section>'
+        )
+
+    st.markdown(
+        '<div class="notice-person-groups">' + "".join(sections) + '</div>',
+        unsafe_allow_html=True,
+    )
 
 
 def _render_assignment_people_summary(assignments: pd.DataFrame) -> None:
@@ -462,20 +1011,30 @@ def _render_assignment_people_summary(assignments: pd.DataFrame) -> None:
             }
         )
     rows.sort(key=lambda row: row["name"].casefold())
-    for start in range(0, len(rows), 3):
-        columns = st.columns(3)
-        for column, employee in zip(columns, rows[start:start + 3]):
-            with column:
-                with st.container(border=True):
-                    st.markdown(f"**{employee['name']}**")
-                    st.caption(
-                        f"Total {employee['total']}  |  Active {employee['active']}  |  "
-                        f"Pending {employee['pending']}"
-                    )
-                    st.caption(
-                        f"Completed {employee['completed']}  |  Closed {employee['closed']}  |  "
-                        f"Reassigned {employee['reassigned']}"
-                    )
+    rendered_rows = "".join(
+        '<div class="notice-ledger-row">'
+        f'<strong>{escape(employee["name"])}</strong>'
+        f'<span>{employee["total"]}</span>'
+        f'<span>{employee["active"]}</span>'
+        f'<span>{employee["pending"]}</span>'
+        f'<span>{employee["completed"]}</span>'
+        f'<span>{employee["closed"]}</span>'
+        f'<span>{employee["reassigned"]}</span>'
+        '</div>'
+        for employee in rows
+    )
+    st.markdown(
+        """
+        <div class="notice-people-ledger">
+            <div class="notice-ledger-head">
+                <div>Employee</div><div>Total</div><div>Open</div><div>Pending</div>
+                <div>Completed</div><div>Closed</div><div>Moved</div>
+            </div>
+        """
+        + rendered_rows
+        + "</div>",
+        unsafe_allow_html=True,
+    )
 
 
 def _fair_allocation_preview(
@@ -621,11 +1180,15 @@ def _render_employee_dashboard(
     employee_name = str(auth["name"])
     current_time = now_ist()
     shift_code, shift_name = classify_shift(current_time)
-    st.caption(
-        f"SIGNED IN AS  {employee_name}  |  {current_time.strftime('%d %b %Y, %H:%M IST')}  |  "
-        f"SHIFT {shift_code} - {shift_name}"
+    st.markdown(
+        '<div class="notice-context-line">'
+        f'<span><strong>{escape(employee_name)}</strong></span>'
+        f'<span>{current_time.strftime("%d %b %Y · %H:%M IST")}</span>'
+        f'<span>Shift {escape(shift_code)} · {escape(shift_name)}</span>'
+        '<span>Independent from attendance approval</span>'
+        '</div>',
+        unsafe_allow_html=True,
     )
-    st.caption("Notice work is independent from attendance approval.")
 
     all_assignments = service.list_pending_notice_assignments(
         assignee_user_id=employee_id,
@@ -636,10 +1199,13 @@ def _render_employee_dashboard(
     pending_as_is = all_assignments[all_assignments["status"] == "pending"].copy()
     completed = all_assignments[all_assignments["status"] == "completed"].copy()
     closed = all_assignments[all_assignments["status"] == "closed"].copy()
-    metric_columns = st.columns(3)
-    metric_columns[0].metric("Assigned to me", len(assigned))
-    metric_columns[1].metric("Returned to queue", len(pending_as_is))
-    metric_columns[2].metric("Handled by me", len(completed) + len(closed))
+    _render_kpi_strip(
+        [
+            ("Assigned to me", len(assigned)),
+            ("Returned to queue", len(pending_as_is)),
+            ("Handled by me", len(completed) + len(closed)),
+        ]
+    )
 
     if employee_view == "Submit Pending ACK":
         _notice_heading(
@@ -674,9 +1240,13 @@ def _render_employee_dashboard(
                     key=helpline_input_key,
                 )
                 st.caption("This selection stays until you change it.")
-                st.metric(
-                    "Saved this session",
-                    int(st.session_state.get(session_count_key, 0)),
+                _render_kpi_strip(
+                    [
+                        (
+                            "Saved this session",
+                            int(st.session_state.get(session_count_key, 0)),
+                        )
+                    ]
                 )
 
         with entry_column:
@@ -760,19 +1330,11 @@ def _render_employee_dashboard(
             )
             selected_assignment_id = assignment_options[selected_assignment]
             selected_row = assigned[assigned["id"] == selected_assignment_id].iloc[0]
-            with st.container(border=True):
-                ack_detail, remark_detail = st.columns([0.28, 0.72])
-                with ack_detail:
-                    st.caption("ACK NUMBER")
-                    st.markdown(f"### `{_assignment_ack_label(selected_row)}`")
-                    st.caption(f"HELPLINE  {_display_text(selected_row.get('source_pc_name'))}")
-                with remark_detail:
-                    st.caption("ORIGINAL REMARKS")
-                    st.write(_display_text(selected_row.get("source_remarks"), "No source remarks."))
-                    st.caption(
-                        f"Submitted by {_display_text(selected_row.get('submitted_by_name'))} on "
-                        f"{_display_text(selected_row.get('submission_date'))}"
-                    )
+            _render_ack_cards(
+                selected_row.to_frame().T,
+                "Select an assigned ACK.",
+                limit=1,
+            )
             with st.form("notice_employee_status_update"):
                 result_column, update_remarks_column = st.columns([0.38, 0.62])
                 with result_column:
@@ -851,7 +1413,7 @@ def _render_employee_dashboard(
                     key=f"notice_employee_submission_date_{employee_id}",
                 )
                 date_reports = reports[reports["submission_date"].astype(str) == selected_date]
-                st.metric("ACKs submitted on this date", len(date_reports))
+                _render_kpi_strip([("ACKs submitted on this date", len(date_reports))])
                 _render_ack_cards(date_reports, "No ACK was submitted on this date.")
         else:
             handled = pd.concat([completed, closed], ignore_index=True)
@@ -859,10 +1421,9 @@ def _render_employee_dashboard(
                 handled = handled.sort_values(
                     by=["status_updated_at", "id"], ascending=[False, False]
                 )
-            status_filter = st.radio(
+            status_filter = st.selectbox(
                 "Show",
                 options=["All", "Completed", "Closed"],
-                horizontal=True,
                 key=f"notice_employee_history_status_{employee_id}",
             )
             if status_filter != "All" and not handled.empty:
@@ -888,18 +1449,10 @@ def _render_auto_assignment(
         "Distribute the ready queue",
         "Select the Notice employees working in the receiving shift. Review the split before assigning.",
     )
-    queue_column, detail_column = st.columns([0.3, 0.7])
-    with queue_column:
-        with st.container(border=True):
-            st.metric("Ready to distribute", metrics["ready_to_assign"])
-            st.caption(
-                f"{metrics['new_pending']} new + {metrics['carry_forward']} carried forward"
-            )
-    with detail_column:
-        st.markdown("**Who can receive this queue?**")
-        st.write(
-            "Only active Notice department employees appear below. Calling employees are excluded."
-        )
+    st.caption(
+        f"{metrics['ready_to_assign']} ACKs ready: {metrics['new_pending']} new and "
+        f"{metrics['carry_forward']} carried forward. Only active Notice employees are listed."
+    )
 
     if totals.empty:
         return
@@ -938,23 +1491,22 @@ def _render_auto_assignment(
         if not employee_search
         or employee_search.casefold() in _display_text(employee["outsource_name"]).casefold()
     ]
-    for start in range(0, len(visible_employee_rows), 3):
-        employee_columns = st.columns(3)
+    for start in range(0, len(visible_employee_rows), 2):
+        employee_columns = st.columns(2)
         for employee_column, employee in zip(
             employee_columns,
-            visible_employee_rows[start:start + 3],
+            visible_employee_rows[start:start + 2],
         ):
             employee_id = int(employee["outsource_user_id"])
             with employee_column:
-                with st.container(border=True):
-                    st.checkbox(
-                        _display_text(employee["outsource_name"]),
-                        key=f"notice_{actor_role}_assignee_{employee_id}",
-                    )
-                    st.caption(
-                        f"Handled {int(employee['handled_total'])}  |  "
-                        f"Open now {int(employee['open_count'])}"
-                    )
+                st.checkbox(
+                    (
+                        f"{_display_text(employee['outsource_name'])}  ·  "
+                        f"Handled {int(employee['handled_total'])}  ·  "
+                        f"Open {int(employee['open_count'])}"
+                    ),
+                    key=f"notice_{actor_role}_assignee_{employee_id}",
+                )
     if not visible_employee_rows:
         _render_empty_state("No Notice employee matches this name.")
     selected_ids = [
@@ -972,29 +1524,30 @@ def _render_auto_assignment(
         metrics["ready_to_assign"],
     )
 
-    assign_clicked = False
-    with st.container(border=True):
-        preview_column, action_column = st.columns([0.72, 0.28])
-        with preview_column:
-            st.markdown("**Allocation preview**")
-            if preview:
-                for employee in preview:
-                    st.write(
-                        f"{employee['name']}  -  {employee['receive']} ACK(s)  "
-                        f"(handled before: {employee['handled']})"
-                    )
-                st.caption("Extra ACKs go to the employees with the lowest handled total.")
-            else:
-                st.caption("Select employees above to calculate the assignment.")
-        with action_column:
-            st.metric("Total ACKs", metrics["ready_to_assign"])
-            assign_clicked = st.button(
-                "Confirm Assignment",
-                type="primary",
-                use_container_width=True,
-                key=f"notice_{actor_role}_auto_assign_button",
-                disabled=not selected_ids or metrics["ready_to_assign"] <= 0,
-            )
+    preview_column, action_column = st.columns([0.72, 0.28])
+    with preview_column:
+        st.markdown("**Allocation preview**")
+        if preview:
+            preview_lines = [
+                (
+                    f"- **{employee['name']}** — {employee['receive']} ACKs "
+                    f"(handled {employee['handled']}, open {employee['open']})"
+                )
+                for employee in preview
+            ]
+            st.markdown("\n".join(preview_lines))
+            st.caption("Remainder ACKs go first to employees with the lowest handled total.")
+        else:
+            st.caption("Select employees above to calculate the assignment.")
+    with action_column:
+        _render_kpi_strip([("ACKs in this allocation", metrics["ready_to_assign"])])
+        assign_clicked = st.button(
+            "Confirm Assignment",
+            type="primary",
+            use_container_width=True,
+            key=f"notice_{actor_role}_auto_assign_button",
+            disabled=not selected_ids or metrics["ready_to_assign"] <= 0,
+        )
 
     if assign_clicked:
         try:
@@ -1089,13 +1642,16 @@ def _render_management_dashboard(
     actor_role: str,
     management_view: str = "Review Submissions",
 ) -> None:
-    identity_col, date_col = st.columns([0.62, 0.38])
+    identity_col, date_col = st.columns([0.72, 0.28])
     with identity_col:
-        st.caption(
-            f"SIGNED IN AS  {actor_role.upper()}: {_display_text(auth['name'])}  |  "
-            "NOTICE DEPARTMENT ONLY"
+        st.markdown(
+            '<div class="notice-context-line">'
+            f'<span><strong>{escape(_display_text(auth["name"]))}</strong></span>'
+            f'<span>{escape(actor_role.title())} workspace</span>'
+            '<span>Notice department</span>'
+            '</div>',
+            unsafe_allow_html=True,
         )
-        st.write("Review the handover, distribute the queue, and follow the result from one desk.")
     with date_col:
         selected_date = st.date_input(
             "Handover date",
@@ -1104,24 +1660,21 @@ def _render_management_dashboard(
             key=f"notice_{actor_role}_dashboard_date",
         )
     metrics = service.get_pending_notice_metrics(selected_date)
-    metric_columns = st.columns(4)
-    metric_columns[0].metric("Ready for handover", metrics["ready_to_assign"])
-    metric_columns[1].metric("New on this date", metrics["new_pending"])
-    metric_columns[2].metric("Carried from earlier", metrics["carry_forward"])
-    metric_columns[3].metric("Already assigned", metrics["assigned_today"])
+    _render_kpi_strip(
+        [
+            ("Ready", metrics["ready_to_assign"]),
+            ("New", metrics["new_pending"]),
+            ("Carried forward", metrics["carry_forward"]),
+            ("Assigned", metrics["assigned_today"]),
+        ]
+    )
 
     if management_view == "Review Submissions":
         reports = service.list_pending_notice_submissions(submission_date=selected_date)
         _notice_heading(
-            "Shift submission check",
-            "Who submitted the handover?",
-            "Only employees who submitted on this date are shown here.",
-        )
-        _render_submission_roster(reports)
-        _notice_heading(
-            "Handover details",
-            "ACKs submitted on this date",
-            "Filter by employee when you need to verify an individual submission.",
+            "Review",
+            "Shift submissions",
+            "Grouped by employee. Date and shift stay visible while ACK numbers and remarks remain side by side.",
         )
         if reports.empty:
             _render_empty_state("No ACK was submitted for this date.")
@@ -1130,19 +1683,39 @@ def _render_management_dashboard(
                 reports["outsource_name"].dropna().astype(str).unique(),
                 key=str.casefold,
             )
-            employee_filter = st.selectbox(
-                "Show submissions from",
-                options=["All Notice employees", *employee_names],
-                key=f"notice_{actor_role}_submission_employee",
+            shift_codes = sorted(
+                reports["shift_code"].dropna().astype(str).unique(),
+                key=str.casefold,
             )
+            employee_filter_column, shift_filter_column = st.columns([0.7, 0.3])
+            with employee_filter_column:
+                employee_filter = st.selectbox(
+                    "Employee",
+                    options=["All employees", *employee_names],
+                    key=f"notice_{actor_role}_submission_employee",
+                )
+            with shift_filter_column:
+                shift_filter = st.selectbox(
+                    "Shift",
+                    options=["All shifts", *shift_codes],
+                    key=f"notice_{actor_role}_submission_shift",
+                )
             visible_reports = reports
-            if employee_filter != "All Notice employees":
+            if employee_filter != "All employees":
                 visible_reports = reports[reports["outsource_name"] == employee_filter]
-            _render_ack_cards(
-                visible_reports,
-                "No ACK matches this employee.",
-                limit=100,
+            if shift_filter != "All shifts":
+                visible_reports = visible_reports[
+                    visible_reports["shift_code"].astype(str) == shift_filter
+                ]
+            visible_employee_count = (
+                visible_reports["outsource_user_id"].nunique()
+                if not visible_reports.empty
+                else 0
             )
+            st.caption(
+                f"{visible_employee_count} employee(s) · {len(visible_reports)} ACK(s)"
+            )
+            _render_grouped_submissions(visible_reports)
 
     elif management_view == "Distribute Queue":
         _render_auto_assignment(
@@ -1171,13 +1744,16 @@ def _render_management_dashboard(
         )
         _render_assignment_people_summary(assignment_history)
 
-        st.markdown("**ACK assignment history**")
+        _notice_heading(
+            "History",
+            "ACK assignment activity",
+            "Filter the complete assignment trail without opening individual cards.",
+        )
         filter_column, employee_column = st.columns(2)
         with filter_column:
-            status_filter = st.radio(
+            status_filter = st.selectbox(
                 "Status",
                 options=["All Records", "Active", "Pending As Is", "Completed", "Closed", "Reassigned"],
-                horizontal=True,
                 key=f"notice_{actor_role}_track_status",
             )
         wanted_status = {
@@ -1210,7 +1786,7 @@ def _render_management_dashboard(
         _render_ack_cards(
             assignments,
             "No ACK matches these filters.",
-            limit=100,
+            limit=500,
         )
 
 
@@ -1223,7 +1799,7 @@ def render_notice_pending_page() -> None:
             """
             <div class="notice-sidebar-brand">
                 <span>NP</span>
-                <div><strong>Notice Operations</strong><small>ACK workflow</small></div>
+                <div><strong>Notice Desk</strong><small>ACK queue</small></div>
             </div>
             <div class="notice-sidebar-label">Workspace</div>
             """,
@@ -1240,9 +1816,9 @@ def render_notice_pending_page() -> None:
     st.markdown(
         """
         <div class="notice-hero">
-            <div class="notice-kicker">Notice Operations</div>
-            <h1>Pending Acknowledgements</h1>
-            <p>Shift handover, assignment, and completion tracking.</p>
+            <div class="notice-kicker">Notice workspace</div>
+            <h1>Notice work queue</h1>
+            <p>Review, allocate, and resolve pending acknowledgements.</p>
         </div>
         """,
         unsafe_allow_html=True,
