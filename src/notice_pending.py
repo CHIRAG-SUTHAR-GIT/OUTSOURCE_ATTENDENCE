@@ -37,6 +37,13 @@ STATUS_LABELS = {
 }
 
 
+def _assignment_ack_label(row: Any) -> str:
+    acknowledgement_number = str(row.get("source_acknowledgement_number") or "").strip()
+    if len(acknowledgement_number) == 14 and acknowledgement_number.isdigit():
+        return acknowledgement_number
+    return f"Legacy work #{int(row.get('item_id') or 0)}"
+
+
 def _notice_auth_department(auth: dict[str, Any]) -> str:
     return _clean_department(auth.get("department") or auth.get("designation") or "")
 
@@ -131,19 +138,23 @@ def _require_notice_admin_auth(service: AttendanceService) -> dict[str, Any] | N
 
 def _submission_display(reports: pd.DataFrame) -> pd.DataFrame:
     columns = [
-        "Report ID", "Date", "Shift", "Submitted By", "Pending Count",
+        "Report ID", "ACK Number", "Date", "Shift", "Submitted By",
         "PC Name", "Remarks", "Submitted At",
     ]
     if reports.empty:
         return pd.DataFrame(columns=columns)
     display = reports.copy()
+    display["ACK Number"] = display["acknowledgement_number"].fillna("").astype(str)
+    legacy_mask = ~display["ACK Number"].str.fullmatch(r"\d{14}")
+    display.loc[legacy_mask, "ACK Number"] = (
+        "Legacy report #" + display.loc[legacy_mask, "id"].astype(int).astype(str)
+    )
     display["Shift"] = display["shift_code"].astype(str) + " - " + display["shift_name"].astype(str)
     display = display.rename(
         columns={
             "id": "Report ID",
             "submission_date": "Date",
             "outsource_name": "Submitted By",
-            "pending_count": "Pending Count",
             "pc_name": "PC Name",
             "remarks": "Remarks",
             "created_at": "Submitted At",
@@ -154,17 +165,17 @@ def _submission_display(reports: pd.DataFrame) -> pd.DataFrame:
 
 def _assignment_display(assignments: pd.DataFrame) -> pd.DataFrame:
     columns = [
-        "Assignment ID", "Work Item", "Assigned Date", "Assigned To", "Status",
+        "Assignment ID", "ACK Number", "Assigned Date", "Assigned To", "Status",
         "Source Date", "Source Shift", "Submitted By", "Source PC",
         "Source Remarks", "Employee Remarks", "Updated At", "Assigned By",
     ]
     if assignments.empty:
         return pd.DataFrame(columns=columns)
     display = assignments.copy()
-    display["Work Item"] = (
-        "#" + display["item_id"].fillna(0).astype(int).astype(str)
-        + " (Report #" + display["submission_id"].fillna(0).astype(int).astype(str)
-        + ", item " + display["item_number"].fillna(0).astype(int).astype(str) + ")"
+    display["ACK Number"] = display["source_acknowledgement_number"].fillna("").astype(str)
+    legacy_mask = ~display["ACK Number"].str.fullmatch(r"\d{14}")
+    display.loc[legacy_mask, "ACK Number"] = (
+        "Legacy work #" + display.loc[legacy_mask, "item_id"].fillna(0).astype(int).astype(str)
     )
     display["Source Shift"] = display["shift_code"].astype(str) + " - " + display["shift_name"].astype(str)
     display["status"] = display["status"].map(STATUS_LABELS).fillna(display["status"])
@@ -242,16 +253,17 @@ def _render_employee_dashboard(service: AttendanceService, auth: dict[str, Any])
     with submit_tab:
         st.subheader("Pending Acknowledgement")
         st.caption(
-            "Submit once per date and shift. Enter 0 when there is no pending work; remarks are required."
+            "Submit every pending ACK separately. The ACK number must contain exactly 14 digits; "
+            "remarks are required."
         )
         with st.form("notice_employee_pending_submission"):
             form_col1, form_col2 = st.columns(2)
             with form_col1:
-                pending_count = st.number_input(
-                    "Pending notice count",
-                    min_value=0,
-                    step=1,
-                    value=0,
+                acknowledgement_number = st.text_input(
+                    "14-digit ACK Number",
+                    max_chars=14,
+                    placeholder="Enter exactly 14 digits",
+                    help="Numbers only. Example: 12345678901234",
                 )
             with form_col2:
                 pc_name = st.text_input(
@@ -261,7 +273,7 @@ def _render_employee_dashboard(service: AttendanceService, auth: dict[str, Any])
                 )
             remarks = st.text_area(
                 "Remarks *",
-                placeholder="Describe the pending notices or confirm that nothing is pending.",
+                placeholder="Describe why this ACK is pending.",
             )
             submitted = st.form_submit_button(
                 "Submit Pending Acknowledgement",
@@ -272,7 +284,7 @@ def _render_employee_dashboard(service: AttendanceService, auth: dict[str, Any])
                 try:
                     report_id = service.submit_pending_notice(
                         outsource_user_id=employee_id,
-                        pending_count=int(pending_count),
+                        acknowledgement_number=acknowledgement_number,
                         remarks=remarks,
                         pc_name=pc_name,
                     )
@@ -301,7 +313,7 @@ def _render_employee_dashboard(service: AttendanceService, auth: dict[str, Any])
         else:
             assignment_options = {
                 (
-                    f"Assignment #{int(row['id'])} · Work #{int(row['item_id'])} · "
+                    f"Assignment #{int(row['id'])} · ACK {_assignment_ack_label(row)} · "
                     f"Source {row['submission_date']} · {row['submitted_by_name']} · "
                     f"PC {row['source_pc_name']}"
                 ): int(row["id"])
@@ -373,7 +385,10 @@ def _submission_progress(
     reports: pd.DataFrame,
 ) -> pd.DataFrame:
     totals = service.get_pending_employee_totals(active=True)
-    columns = ["Notice Employee", "Submitted", "Pending Count", "Shift", "PC Name", "Remarks"]
+    columns = [
+        "Notice Employee", "Submitted", "ACKs Submitted", "ACK Numbers",
+        "Shift", "PC Name", "Remarks",
+    ]
     if totals.empty:
         return pd.DataFrame(columns=columns)
     rows = []
@@ -385,9 +400,14 @@ def _submission_progress(
             {
                 "Notice Employee": employee["outsource_name"],
                 "Submitted": "Yes" if not employee_reports.empty else "No",
-                "Pending Count": (
+                "ACKs Submitted": (
                     int(employee_reports["pending_count"].sum()) if not employee_reports.empty else 0
                 ),
+                "ACK Numbers": ", ".join(
+                    str(value)
+                    for value in employee_reports["acknowledgement_number"].fillna("").tolist()
+                    if str(value).strip()
+                ) if not employee_reports.empty else "",
                 "Shift": ", ".join(
                     f"{row['shift_code']} - {row['shift_name']}"
                     for _, row in employee_reports.iterrows()
@@ -405,7 +425,7 @@ def _submission_progress(
 
 def _render_notice_metrics(metrics: dict[str, int]) -> None:
     first_row = st.columns(4)
-    first_row[0].metric("Submitted on Date", metrics["submitted_today"])
+    first_row[0].metric("ACKs Submitted on Date", metrics["submitted_today"])
     first_row[1].metric("Carried Forward", metrics["carry_forward"])
     first_row[2].metric("Ready To Assign", metrics["ready_to_assign"])
     first_row[3].metric("Assigned on Date", metrics["assigned_today"])
@@ -505,7 +525,8 @@ def _render_admin_manual_assignment(
         return
     item_options = {
         (
-            f"Work #{int(row['item_id'])} · {STATUS_LABELS.get(str(row['status']), row['status'])} · "
+            f"ACK {_assignment_ack_label(row)} · "
+            f"{STATUS_LABELS.get(str(row['status']), row['status'])} · "
             f"source {row['submission_date']} · {row['submitted_by_name']} · "
             f"current {row.get('assignee_name') or 'Unassigned'}"
         ): int(row["item_id"])

@@ -153,17 +153,11 @@ def _is_notice_department(value: Any) -> bool:
     return _clean_department(value) == NOTICE_DEPARTMENT
 
 
-def _clean_positive_count(value: Any, *, allow_zero: bool = False) -> int:
-    try:
-        count = int(value)
-    except (TypeError, ValueError) as exc:
-        raise ValueError("Pending count must be a whole number.") from exc
-    minimum = 0 if allow_zero else 1
-    if count < minimum:
-        if allow_zero:
-            raise ValueError("Pending count cannot be negative.")
-        raise ValueError("Pending count must be at least 1.")
-    return count
+def _clean_acknowledgement_number(value: Any) -> str:
+    acknowledgement_number = str(value or "").strip()
+    if len(acknowledgement_number) != 14 or not acknowledgement_number.isdigit():
+        raise ValueError("ACK number must contain exactly 14 digits.")
+    return acknowledgement_number
 
 
 def _clean_mobile(value: str) -> str:
@@ -534,14 +528,14 @@ class AttendanceService:
                     submission_date TEXT NOT NULL,
                     shift_code TEXT NOT NULL,
                     shift_name TEXT NOT NULL,
+                    acknowledgement_number TEXT,
                     pending_count INTEGER NOT NULL CHECK (pending_count >= 0),
                     remarks TEXT NOT NULL,
                     created_at TEXT NOT NULL,
                     FOREIGN KEY(outsource_user_id) REFERENCES users(id)
                 );
 
-                CREATE UNIQUE INDEX IF NOT EXISTS idx_pending_notice_submission_once
-                ON pending_notice_submissions(outsource_user_id, submission_date, shift_code);
+                DROP INDEX IF EXISTS idx_pending_notice_submission_once;
 
                 CREATE INDEX IF NOT EXISTS idx_pending_notice_submission_date_shift
                 ON pending_notice_submissions(submission_date, shift_code, created_at DESC);
@@ -626,6 +620,7 @@ class AttendanceService:
             )
             self._migrate_user_columns(conn)
             self._migrate_login_entry_columns(conn)
+            self._migrate_pending_notice_columns(conn)
 
     def _migrate_user_columns(self, conn: sqlite3.Connection) -> None:
         existing_columns = {
@@ -663,6 +658,24 @@ class AttendanceService:
         }
         if "ip_address" not in existing_columns:
             conn.execute("ALTER TABLE login_entries ADD COLUMN ip_address TEXT")
+
+    def _migrate_pending_notice_columns(self, conn: sqlite3.Connection) -> None:
+        existing_columns = {
+            row["name"]
+            for row in conn.execute("PRAGMA table_info(pending_notice_submissions)").fetchall()
+        }
+        if "acknowledgement_number" not in existing_columns:
+            conn.execute(
+                "ALTER TABLE pending_notice_submissions ADD COLUMN acknowledgement_number TEXT"
+            )
+        conn.execute("DROP INDEX IF EXISTS idx_pending_notice_submission_once")
+        conn.execute(
+            """
+            CREATE UNIQUE INDEX IF NOT EXISTS idx_pending_notice_acknowledgement_number
+            ON pending_notice_submissions(acknowledgement_number)
+            WHERE acknowledgement_number IS NOT NULL AND acknowledgement_number <> ''
+            """
+        )
 
     def reset_all_data(self) -> None:
         """Remove all attendance data and reset local integer IDs."""
@@ -1362,13 +1375,13 @@ class AttendanceService:
     def submit_pending_notice(
         self,
         outsource_user_id: int,
-        pending_count: int,
+        acknowledgement_number: str,
         remarks: str,
         pc_name: str,
         submitted_at: datetime | None = None,
     ) -> int:
-        """Save one end-of-shift pending acknowledgement for a Notice employee."""
-        clean_count = _clean_positive_count(pending_count, allow_zero=True)
+        """Save one 14-digit pending ACK as one Notice work item."""
+        clean_acknowledgement_number = _clean_acknowledgement_number(acknowledgement_number)
         clean_remarks = str(remarks or "").strip()
         clean_pc = _clean_pc_name(pc_name)
         if not clean_remarks:
@@ -1398,9 +1411,10 @@ class AttendanceService:
                     """
                     INSERT INTO pending_notice_submissions (
                         outsource_user_id, outsource_name, pc_name, submission_date,
-                        shift_code, shift_name, pending_count, remarks, created_at
+                        shift_code, shift_name, acknowledgement_number,
+                        pending_count, remarks, created_at
                     )
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
                     """,
                     (
                         int(user["id"]),
@@ -1409,30 +1423,26 @@ class AttendanceService:
                         submitted_time.date().isoformat(),
                         shift_code,
                         shift_name,
-                        clean_count,
+                        clean_acknowledgement_number,
                         clean_remarks,
                         timestamp,
                     ),
                 )
             except sqlite3.IntegrityError as exc:
                 raise ValueError(
-                    "You have already submitted a pending acknowledgement for this date and shift."
+                    "This 14-digit ACK number has already been submitted."
                 ) from exc
 
             submission_id = int(cursor.lastrowid)
-            if clean_count:
-                conn.executemany(
-                    """
-                    INSERT INTO pending_notice_items (
-                        submission_id, item_number, status, created_at, updated_at
-                    )
-                    VALUES (?, ?, 'unassigned', ?, ?)
-                    """,
-                    [
-                        (submission_id, item_number, timestamp, timestamp)
-                        for item_number in range(1, clean_count + 1)
-                    ],
+            conn.execute(
+                """
+                INSERT INTO pending_notice_items (
+                    submission_id, item_number, status, created_at, updated_at
                 )
+                VALUES (?, 1, 'unassigned', ?, ?)
+                """,
+                (submission_id, timestamp, timestamp),
+            )
             self._log_event(
                 conn,
                 "pending_notice_submitted",
@@ -1440,7 +1450,7 @@ class AttendanceService:
                 actor_name=user["name"],
                 user_id=int(user["id"]),
                 details=(
-                    f"Pending acknowledgement #{submission_id}: {clean_count} item(s), "
+                    f"Pending ACK {clean_acknowledgement_number}, report #{submission_id}, "
                     f"shift {shift_code}, PC {clean_pc}. Remarks: {clean_remarks}"
                 ),
             )
@@ -1476,7 +1486,7 @@ class AttendanceService:
                     s.id, s.outsource_user_id, s.outsource_name,
                     COALESCE(u.active, 0) AS outsource_active,
                     s.pc_name, s.submission_date, s.shift_code, s.shift_name,
-                    s.pending_count, s.remarks, s.created_at
+                    s.acknowledgement_number, s.pending_count, s.remarks, s.created_at
                 FROM pending_notice_submissions s
                 LEFT JOIN users u ON u.id = s.outsource_user_id
                 {where}
@@ -1808,7 +1818,9 @@ class AttendanceService:
                     s.id AS submission_id, s.submission_date, s.shift_code, s.shift_name,
                     s.outsource_user_id AS submitted_by_user_id,
                     s.outsource_name AS submitted_by_name,
-                    s.pc_name AS source_pc_name, s.remarks AS source_remarks,
+                    s.pc_name AS source_pc_name,
+                    s.acknowledgement_number AS source_acknowledgement_number,
+                    s.remarks AS source_remarks,
                     i.item_number
                 FROM pending_notice_assignments a
                 JOIN pending_notice_items i ON i.id = a.item_id
@@ -1848,7 +1860,9 @@ class AttendanceService:
                     s.id AS submission_id, s.submission_date, s.shift_code, s.shift_name,
                     s.outsource_user_id AS submitted_by_user_id,
                     s.outsource_name AS submitted_by_name,
-                    s.pc_name AS source_pc_name, s.remarks AS source_remarks,
+                    s.pc_name AS source_pc_name,
+                    s.acknowledgement_number AS source_acknowledgement_number,
+                    s.remarks AS source_remarks,
                     a.assignee_user_id, a.assignee_name, a.assignment_date,
                     i.created_at, i.updated_at
                 FROM pending_notice_items i
@@ -2995,10 +3009,13 @@ class MongoAttendanceService(AttendanceService):
             name="idx_att_cl_user_date",
         )
         self.cl_entries.create_index([("cl_date", ASCENDING)], name="idx_att_cl_date")
+        if "idx_pending_notice_submission_once" in self.pending_submissions.index_information():
+            self.pending_submissions.drop_index("idx_pending_notice_submission_once")
         self.pending_submissions.create_index(
-            [("outsource_user_id", ASCENDING), ("submission_date", ASCENDING), ("shift_code", ASCENDING)],
+            [("acknowledgement_number", ASCENDING)],
             unique=True,
-            name="idx_pending_notice_submission_once",
+            sparse=True,
+            name="idx_pending_notice_acknowledgement_number",
         )
         self.pending_submissions.create_index(
             [("submission_date", ASCENDING), ("shift_code", ASCENDING), ("created_at", DESCENDING)],
@@ -3501,12 +3518,12 @@ class MongoAttendanceService(AttendanceService):
     def submit_pending_notice(
         self,
         outsource_user_id: int,
-        pending_count: int,
+        acknowledgement_number: str,
         remarks: str,
         pc_name: str,
         submitted_at: datetime | None = None,
     ) -> int:
-        clean_count = _clean_positive_count(pending_count, allow_zero=True)
+        clean_acknowledgement_number = _clean_acknowledgement_number(acknowledgement_number)
         clean_remarks = str(remarks or "").strip()
         clean_pc = _clean_pc_name(pc_name)
         if not clean_remarks:
@@ -3533,7 +3550,8 @@ class MongoAttendanceService(AttendanceService):
             "submission_date": submitted_time.date().isoformat(),
             "shift_code": shift_code,
             "shift_name": shift_name,
-            "pending_count": clean_count,
+            "acknowledgement_number": clean_acknowledgement_number,
+            "pending_count": 1,
             "remarks": clean_remarks,
             "created_at": timestamp,
         }
@@ -3541,28 +3559,23 @@ class MongoAttendanceService(AttendanceService):
             self.pending_submissions.insert_one(submission_doc)
         except DuplicateKeyError as exc:
             raise ValueError(
-                "You have already submitted a pending acknowledgement for this date and shift."
+                "This 14-digit ACK number has already been submitted."
             ) from exc
 
         try:
-            if clean_count:
-                self.pending_items.insert_many(
-                    [
-                        {
-                            "id": self._next_id("pending_notice_items"),
-                            "submission_id": submission_id,
-                            "submission_date": submission_doc["submission_date"],
-                            "item_number": item_number,
-                            "status": "unassigned",
-                            "current_assignment_id": None,
-                            "current_assignment_date": None,
-                            "created_at": timestamp,
-                            "updated_at": timestamp,
-                        }
-                        for item_number in range(1, clean_count + 1)
-                    ],
-                    ordered=True,
-                )
+            self.pending_items.insert_one(
+                {
+                    "id": self._next_id("pending_notice_items"),
+                    "submission_id": submission_id,
+                    "submission_date": submission_doc["submission_date"],
+                    "item_number": 1,
+                    "status": "unassigned",
+                    "current_assignment_id": None,
+                    "current_assignment_date": None,
+                    "created_at": timestamp,
+                    "updated_at": timestamp,
+                }
+            )
         except Exception:
             self.pending_items.delete_many({"submission_id": submission_id})
             self.pending_submissions.delete_one({"id": submission_id})
@@ -3575,7 +3588,7 @@ class MongoAttendanceService(AttendanceService):
             actor_name=user["name"],
             user_id=int(user["id"]),
             details=(
-                f"Pending acknowledgement #{submission_id}: {clean_count} item(s), "
+                f"Pending ACK {clean_acknowledgement_number}, report #{submission_id}, "
                 f"shift {shift_code}, PC {clean_pc}. Remarks: {clean_remarks}"
             ),
         )
@@ -3604,7 +3617,7 @@ class MongoAttendanceService(AttendanceService):
         columns = [
             "id", "outsource_user_id", "outsource_name", "outsource_active",
             "pc_name", "submission_date", "shift_code", "shift_name",
-            "pending_count", "remarks", "created_at",
+            "acknowledgement_number", "pending_count", "remarks", "created_at",
         ]
         if df.empty:
             return pd.DataFrame(columns=columns)
@@ -3922,6 +3935,7 @@ class MongoAttendanceService(AttendanceService):
                     "submitted_by_user_id": source.get("outsource_user_id"),
                     "submitted_by_name": source.get("outsource_name", ""),
                     "source_pc_name": source.get("pc_name", ""),
+                    "source_acknowledgement_number": source.get("acknowledgement_number", ""),
                     "source_remarks": source.get("remarks", ""),
                     "item_number": item.get("item_number"),
                 }
@@ -3932,7 +3946,7 @@ class MongoAttendanceService(AttendanceService):
             "status_updated_at", "status_updated_by", "created_at", "updated_at",
             "submission_id", "submission_date", "shift_code", "shift_name",
             "submitted_by_user_id", "submitted_by_name", "source_pc_name",
-            "source_remarks", "item_number",
+            "source_acknowledgement_number", "source_remarks", "item_number",
         ]
         return pd.DataFrame(docs, columns=columns)
 
@@ -3983,6 +3997,7 @@ class MongoAttendanceService(AttendanceService):
                     "submitted_by_user_id": source.get("outsource_user_id"),
                     "submitted_by_name": source.get("outsource_name", ""),
                     "source_pc_name": source.get("pc_name", ""),
+                    "source_acknowledgement_number": source.get("acknowledgement_number", ""),
                     "source_remarks": source.get("remarks", ""),
                     "assignee_user_id": assignment.get("assignee_user_id"),
                     "assignee_name": assignment.get("assignee_name", ""),
@@ -3995,7 +4010,8 @@ class MongoAttendanceService(AttendanceService):
             "item_id", "item_number", "status", "current_assignment_id",
             "submission_id", "submission_date", "shift_code", "shift_name",
             "submitted_by_user_id", "submitted_by_name", "source_pc_name",
-            "source_remarks", "assignee_user_id", "assignee_name", "assignment_date",
+            "source_acknowledgement_number", "source_remarks",
+            "assignee_user_id", "assignee_name", "assignment_date",
             "created_at", "updated_at",
         ]
         return pd.DataFrame(docs, columns=columns)

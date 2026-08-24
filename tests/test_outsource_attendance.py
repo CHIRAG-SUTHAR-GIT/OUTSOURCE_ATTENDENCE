@@ -54,6 +54,30 @@ def _insert_legacy_login(service, outsource_user_id, name, login_at, pc_name="pc
         return int(cursor.lastrowid)
 
 
+def _submit_notice_acks(
+    service,
+    outsource_user_id,
+    count,
+    submitted_at,
+    *,
+    start=1,
+    pc_name="notice-pc",
+    remarks="Pending ACK.",
+):
+    report_ids = []
+    for value in range(start, start + count):
+        report_ids.append(
+            service.submit_pending_notice(
+                outsource_user_id,
+                acknowledgement_number=f"{value:014d}",
+                remarks=remarks,
+                pc_name=pc_name,
+                submitted_at=submitted_at,
+            )
+        )
+    return report_ids
+
+
 def test_classify_shift_boundaries():
     assert classify_shift(time(7, 0))[0] == "M"
     assert classify_shift(time(8, 59))[0] == "M"
@@ -669,24 +693,31 @@ def test_notice_pending_is_notice_only_and_independent_of_attendance(tmp_path):
         department="Calling",
     )
 
-    report_id = service.submit_pending_notice(
+    report_ids = _submit_notice_acks(
+        service,
         notice_id,
-        pending_count=3,
-        remarks="Three notice acknowledgements remain.",
+        3,
+        datetime(2026, 8, 24, 20, 0, tzinfo=IST),
+        start=100,
+        remarks="Notice acknowledgement remains pending.",
         pc_name="notice-pc-01",
-        submitted_at=datetime(2026, 8, 24, 20, 0, tzinfo=IST),
     )
 
     reports = service.list_pending_notice_submissions(outsource_user_id=notice_id)
-    assert reports["id"].tolist() == [report_id]
-    assert reports.iloc[0]["pending_count"] == 3
+    assert set(reports["id"].tolist()) == set(report_ids)
+    assert reports["pending_count"].tolist() == [1, 1, 1]
+    assert set(reports["acknowledgement_number"].tolist()) == {
+        "00000000000100",
+        "00000000000101",
+        "00000000000102",
+    }
     assert reports.iloc[0]["pc_name"] == "NOTICE-PC-01"
     assert service.list_entries(outsource_user_id=notice_id).empty
 
     with pytest.raises(ValueError, match="only to active Notice employees"):
         service.submit_pending_notice(
             calling_id,
-            pending_count=1,
+            acknowledgement_number="00000000000200",
             remarks="Should be blocked.",
             pc_name="calling-pc",
             submitted_at=datetime(2026, 8, 24, 20, 0, tzinfo=IST),
@@ -695,8 +726,26 @@ def test_notice_pending_is_notice_only_and_independent_of_attendance(tmp_path):
     with pytest.raises(ValueError, match="Remarks are required"):
         service.submit_pending_notice(
             notice_id,
-            pending_count=1,
+            acknowledgement_number="00000000000201",
             remarks="",
+            pc_name="notice-pc-01",
+            submitted_at=datetime(2026, 8, 25, 20, 0, tzinfo=IST),
+        )
+
+    with pytest.raises(ValueError, match="exactly 14 digits"):
+        service.submit_pending_notice(
+            notice_id,
+            acknowledgement_number="1234567890123",
+            remarks="Invalid short ACK.",
+            pc_name="notice-pc-01",
+            submitted_at=datetime(2026, 8, 25, 20, 0, tzinfo=IST),
+        )
+
+    with pytest.raises(ValueError, match="already been submitted"):
+        service.submit_pending_notice(
+            notice_id,
+            acknowledgement_number="00000000000100",
+            remarks="Duplicate ACK.",
             pc_name="notice-pc-01",
             submitted_at=datetime(2026, 8, 25, 20, 0, tzinfo=IST),
         )
@@ -714,12 +763,13 @@ def test_notice_pending_carries_7_into_next_days_43_for_total_50(tmp_path):
         for index in range(1, 6)
     ]
     reporter_id = employees[0]
-    service.submit_pending_notice(
+    _submit_notice_acks(
+        service,
         reporter_id,
-        pending_count=32,
-        remarks="End-of-shift total.",
-        pc_name="notice-pc",
-        submitted_at=datetime(2026, 8, 24, 20, 0, tzinfo=IST),
+        32,
+        datetime(2026, 8, 24, 20, 0, tzinfo=IST),
+        start=1000,
+        remarks="End-of-shift ACK.",
     )
     first_batch = service.auto_assign_pending_notice(
         employees,
@@ -752,12 +802,13 @@ def test_notice_pending_carries_7_into_next_days_43_for_total_50(tmp_path):
             remarks="Leave pending for the next shift.",
         )
 
-    service.submit_pending_notice(
+    _submit_notice_acks(
+        service,
         reporter_id,
-        pending_count=43,
-        remarks="Next day's new pending.",
-        pc_name="notice-pc",
-        submitted_at=datetime(2026, 8, 25, 20, 0, tzinfo=IST),
+        43,
+        datetime(2026, 8, 25, 20, 0, tzinfo=IST),
+        start=2000,
+        remarks="Next day's new pending ACK.",
     )
     metrics = service.get_pending_notice_metrics("2026-08-25")
 
@@ -793,12 +844,14 @@ def test_notice_pending_remainder_goes_to_lowest_historical_totals(tmp_path):
             ("Low Total", "9000000203"),
         ]
     ]
-    service.submit_pending_notice(
+    _submit_notice_acks(
+        service,
         employees[0],
-        pending_count=9,
-        remarks="Historical work.",
+        9,
+        datetime(2026, 8, 23, 20, 0, tzinfo=IST),
+        start=3000,
         pc_name="history-pc",
-        submitted_at=datetime(2026, 8, 23, 20, 0, tzinfo=IST),
+        remarks="Historical ACK.",
     )
     service.auto_assign_pending_notice(
         employees,
@@ -855,12 +908,14 @@ def test_notice_pending_remainder_goes_to_lowest_historical_totals(tmp_path):
                     (row["item_id"],),
                 )
 
-    service.submit_pending_notice(
+    _submit_notice_acks(
+        service,
         employees[0],
-        pending_count=8,
-        remarks="New work for fairness check.",
+        8,
+        datetime(2026, 8, 24, 20, 0, tzinfo=IST),
+        start=4000,
         pc_name="fair-pc",
-        submitted_at=datetime(2026, 8, 24, 20, 0, tzinfo=IST),
+        remarks="New ACK for fairness check.",
     )
     result = service.auto_assign_pending_notice(
         employees,
@@ -896,12 +951,14 @@ def test_notice_assignment_status_remarks_and_admin_manual_reassignment(tmp_path
         "9000000303",
         department="Calling",
     )
-    service.submit_pending_notice(
+    _submit_notice_acks(
+        service,
         first_notice,
-        pending_count=2,
-        remarks="Two pending.",
+        2,
+        datetime(2026, 8, 24, 20, 0, tzinfo=IST),
+        start=5000,
         pc_name="pc-one",
-        submitted_at=datetime(2026, 8, 24, 20, 0, tzinfo=IST),
+        remarks="Pending ACK.",
     )
     service.auto_assign_pending_notice(
         [first_notice],
@@ -946,3 +1003,66 @@ def test_notice_assignment_status_remarks_and_admin_manual_reassignment(tmp_path
             actor_name="Admin",
             assignment_date="2026-08-24",
         )
+
+
+def test_old_pending_count_schema_migrates_to_multiple_unique_ack_numbers(tmp_path):
+    db_path = tmp_path / "attendance.sqlite"
+    with sqlite3.connect(db_path) as conn:
+        conn.executescript(
+            """
+            CREATE TABLE pending_notice_submissions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                outsource_user_id INTEGER NOT NULL,
+                outsource_name TEXT NOT NULL,
+                pc_name TEXT NOT NULL,
+                submission_date TEXT NOT NULL,
+                shift_code TEXT NOT NULL,
+                shift_name TEXT NOT NULL,
+                pending_count INTEGER NOT NULL CHECK (pending_count >= 0),
+                remarks TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            );
+            CREATE UNIQUE INDEX idx_pending_notice_submission_once
+            ON pending_notice_submissions(outsource_user_id, submission_date, shift_code);
+            """
+        )
+
+    service = AttendanceService(db_path)
+    user_id = service.add_user(
+        "Migrated Notice",
+        "outsource",
+        "9000000401",
+        department="Notice",
+    )
+    submitted_at = datetime(2026, 8, 24, 20, 0, tzinfo=IST)
+    first_id = service.submit_pending_notice(
+        user_id,
+        acknowledgement_number="11111111111111",
+        remarks="First migrated ACK.",
+        pc_name="migration-pc",
+        submitted_at=submitted_at,
+    )
+    second_id = service.submit_pending_notice(
+        user_id,
+        acknowledgement_number="22222222222222",
+        remarks="Second migrated ACK in the same shift.",
+        pc_name="migration-pc",
+        submitted_at=submitted_at,
+    )
+
+    reports = service.list_pending_notice_submissions(outsource_user_id=user_id)
+    assert set(reports["id"].tolist()) == {first_id, second_id}
+    with service._connect() as conn:
+        columns = {
+            row["name"] for row in conn.execute(
+                "PRAGMA table_info(pending_notice_submissions)"
+            ).fetchall()
+        }
+        indexes = {
+            row["name"] for row in conn.execute(
+                "PRAGMA index_list(pending_notice_submissions)"
+            ).fetchall()
+        }
+    assert "acknowledgement_number" in columns
+    assert "idx_pending_notice_submission_once" not in indexes
+    assert "idx_pending_notice_acknowledgement_number" in indexes
