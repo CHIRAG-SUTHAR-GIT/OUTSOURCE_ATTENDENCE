@@ -1246,6 +1246,64 @@ def test_notice_flow_excel_contains_complete_filtered_journey(tmp_path):
     assert first_report != excluded_report
 
 
+def test_notice_auto_assignment_keeps_submitter_batches_together_when_possible(tmp_path):
+    service = AttendanceService(tmp_path / "attendance.sqlite")
+    reporters = [
+        service.add_user(
+            f"Submitting Employee {index}",
+            "outsource",
+            f"9100001{index:03d}",
+            department="Notice",
+        )
+        for index in range(1, 5)
+    ]
+    receivers = [
+        service.add_user(
+            f"Receiving Employee {index}",
+            "outsource",
+            f"9200001{index:03d}",
+            department="Notice",
+        )
+        for index in range(1, 7)
+    ]
+    submitted_counts = [5, 6, 8, 5]
+    for index, (reporter_id, submitted_count) in enumerate(
+        zip(reporters, submitted_counts),
+        start=1,
+    ):
+        _submit_notice_acks(
+            service,
+            reporter_id,
+            submitted_count,
+            datetime(2026, 8, 24, 20, 0, tzinfo=IST),
+            start=6000 + index * 100,
+            pc_name=f"HELPLINE {index}",
+            remarks=f"Batch submitted by employee {index}.",
+        )
+
+    result = service.auto_assign_pending_notice(
+        receivers,
+        actor_role="observer",
+        actor_name="Notice Observer",
+        assignment_date="2026-08-24",
+    )
+    assignments = service.list_pending_notice_assignments(
+        status_filter="assigned",
+        assignment_date="2026-08-24",
+    )
+
+    assert sorted(result["allocations"].values()) == [4, 4, 4, 4, 4, 4]
+    assert sorted(assignments.groupby("assignee_user_id").size().tolist()) == [4] * 6
+    assert sorted(assignments.groupby("submitted_by_user_id").size().tolist()) == [5, 5, 6, 8]
+    submitter_counts_per_receiver = assignments.groupby("assignee_user_id")[
+        "submitted_by_user_id"
+    ].nunique()
+    assert sorted(submitter_counts_per_receiver.tolist()) == [1, 1, 1, 1, 1, 3]
+    assert set(assignments["submitted_by_name"].tolist()) == {
+        f"Submitting Employee {index}" for index in range(1, 5)
+    }
+
+
 def test_notice_pending_remainder_goes_to_lowest_historical_totals(tmp_path):
     service = AttendanceService(tmp_path / "attendance.sqlite")
     employees = [

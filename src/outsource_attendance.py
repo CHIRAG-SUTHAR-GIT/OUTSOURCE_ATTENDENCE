@@ -342,6 +342,110 @@ def _duration_text(total_minutes: int) -> str:
     return f"{minutes}m"
 
 
+def _grouped_pending_notice_recipients(
+    tasks: list[dict[str, Any]],
+    ordered_users: list[Any],
+    allocations: dict[int, int],
+) -> list[Any]:
+    """Fill fair quotas while minimizing splits of each original submitter's work."""
+    if not tasks:
+        return []
+
+    users_by_id = {int(user["id"]): user for user in ordered_users}
+    user_rank = {int(user["id"]): index for index, user in enumerate(ordered_users)}
+    remaining = {
+        user_id: int(allocations.get(user_id, 0)) for user_id in users_by_id
+    }
+    if sum(remaining.values()) != len(tasks):
+        raise ValueError("Assignment quotas must match the number of ready ACKs.")
+
+    grouped_task_indexes: dict[tuple[Any, ...], list[int]] = {}
+    for index, task in enumerate(tasks):
+        submitter_user_id = task.get("submitted_by_user_id")
+        if submitter_user_id not in (None, ""):
+            submitter_key = ("user", int(submitter_user_id))
+        else:
+            submitter_name = _normalize_name(task.get("submitted_by_name") or "")
+            source_helpline = _clean_pc_name(task.get("source_pc_name") or "")
+            submitter_key = (
+                "legacy",
+                submitter_name,
+                source_helpline,
+            )
+        grouped_task_indexes.setdefault(submitter_key, []).append(index)
+
+    assigned_user_ids: list[int | None] = [None] * len(tasks)
+    deferred_fragments: list[list[int]] = []
+
+    def assign_indexes(task_indexes: list[int], user_id: int) -> None:
+        for task_index in task_indexes:
+            assigned_user_ids[task_index] = user_id
+        remaining[user_id] -= len(task_indexes)
+
+    # First fill complete receiver quotas from large submitter batches. Any
+    # smaller remainder is deferred so it can share one receiver instead of
+    # causing later batches to fragment across several receivers.
+    for group_indexes in grouped_task_indexes.values():
+        cursor = 0
+        while cursor < len(group_indexes):
+            group_remaining = len(group_indexes) - cursor
+            eligible_user_ids = [
+                user_id
+                for user_id, capacity in remaining.items()
+                if 0 < capacity <= group_remaining
+            ]
+            if not eligible_user_ids:
+                break
+            user_id = max(
+                eligible_user_ids,
+                key=lambda value: (remaining[value], -user_rank[value]),
+            )
+            take = remaining[user_id]
+            assign_indexes(group_indexes[cursor:cursor + take], user_id)
+            cursor += take
+        if cursor < len(group_indexes):
+            deferred_fragments.append(group_indexes[cursor:])
+
+    # Best-fit decreasing keeps small whole batches/remainders together where
+    # the fixed fair quotas permit it. Splitting occurs only when no receiver
+    # has enough quota left for the whole fragment.
+    deferred_fragments.sort(key=lambda values: (-len(values), values[0]))
+    for fragment_indexes in deferred_fragments:
+        cursor = 0
+        while cursor < len(fragment_indexes):
+            fragment_remaining = len(fragment_indexes) - cursor
+            sufficient_user_ids = [
+                user_id
+                for user_id, capacity in remaining.items()
+                if capacity >= fragment_remaining
+            ]
+            if sufficient_user_ids:
+                user_id = min(
+                    sufficient_user_ids,
+                    key=lambda value: (remaining[value], user_rank[value]),
+                )
+                assign_indexes(fragment_indexes[cursor:], user_id)
+                cursor = len(fragment_indexes)
+                continue
+
+            available_user_ids = [
+                user_id for user_id, capacity in remaining.items() if capacity > 0
+            ]
+            if not available_user_ids:
+                raise ValueError("Unable to fill the calculated assignment quotas.")
+            user_id = max(
+                available_user_ids,
+                key=lambda value: (remaining[value], -user_rank[value]),
+            )
+            take = min(fragment_remaining, remaining[user_id])
+            assign_indexes(fragment_indexes[cursor:cursor + take], user_id)
+            cursor += take
+
+    if any(user_id is None for user_id in assigned_user_ids) or any(remaining.values()):
+        raise ValueError("Unable to complete the fair grouped assignment.")
+    return [users_by_id[int(user_id)] for user_id in assigned_user_ids]
+
+
 def _month_label(month: str) -> str:
     try:
         parsed = datetime.strptime(month, "%Y-%m")
@@ -1809,30 +1913,37 @@ class AttendanceService:
             if len(users) != len(selected_ids):
                 raise ValueError("Every selected assignee must be an active Notice employee.")
 
-            tasks = conn.execute(
-                """
-                SELECT
-                    i.id, i.status, i.current_assignment_id,
-                    s.submission_date, a.assignment_date AS current_assignment_date
-                FROM pending_notice_items i
-                JOIN pending_notice_submissions s ON s.id = i.submission_id
-                LEFT JOIN pending_notice_assignments a ON a.id = i.current_assignment_id
-                WHERE s.submission_date <= ?
-                  AND (
-                    i.status = 'unassigned'
-                    OR (
-                        i.status = 'pending'
-                        AND a.assignment_date <= ?
+            tasks = [
+                dict(row)
+                for row in conn.execute(
+                    """
+                    SELECT
+                        i.id, i.status, i.current_assignment_id,
+                        s.id AS submission_id,
+                        s.outsource_user_id AS submitted_by_user_id,
+                        s.outsource_name AS submitted_by_name,
+                        s.pc_name AS source_pc_name,
+                        s.submission_date, a.assignment_date AS current_assignment_date
+                    FROM pending_notice_items i
+                    JOIN pending_notice_submissions s ON s.id = i.submission_id
+                    LEFT JOIN pending_notice_assignments a ON a.id = i.current_assignment_id
+                    WHERE s.submission_date <= ?
+                      AND (
+                        i.status = 'unassigned'
+                        OR (
+                            i.status = 'pending'
+                            AND a.assignment_date <= ?
+                        )
+                        OR (
+                            i.status = 'assigned'
+                            AND a.assignment_date < ?
+                        )
                     )
-                    OR (
-                        i.status = 'assigned'
-                        AND a.assignment_date < ?
-                    )
-                  )
-                ORDER BY s.submission_date, s.id, i.item_number, i.id
-                """,
-                (clean_date, clean_date, clean_date),
-            ).fetchall()
+                    ORDER BY s.submission_date, s.id, i.item_number, i.id
+                    """,
+                    (clean_date, clean_date, clean_date),
+                ).fetchall()
+            ]
             if not tasks:
                 raise ValueError("There are no new or carried-forward pending items to assign.")
 
@@ -1863,11 +1974,11 @@ class AttendanceService:
                 int(row["id"]): base_count + (1 if index < remainder else 0)
                 for index, row in enumerate(ordered_users)
             }
-            recipients = [
-                row
-                for row in ordered_users
-                for _ in range(allocations[int(row["id"])])
-            ]
+            recipients = _grouped_pending_notice_recipients(
+                tasks,
+                ordered_users,
+                allocations,
+            )
 
             new_count = sum(
                 1
@@ -4457,6 +4568,26 @@ class MongoAttendanceService(AttendanceService):
         if not tasks:
             raise ValueError("There are no new or carried-forward pending items to assign.")
 
+        submission_ids = sorted({int(task["submission_id"]) for task in tasks})
+        submissions_by_id = {
+            int(row["id"]): row
+            for row in self.pending_submissions.find(
+                {"id": {"$in": submission_ids}},
+                {
+                    "_id": 0,
+                    "id": 1,
+                    "outsource_user_id": 1,
+                    "outsource_name": 1,
+                    "pc_name": 1,
+                },
+            )
+        }
+        for task in tasks:
+            source = submissions_by_id.get(int(task["submission_id"]), {})
+            task["submitted_by_user_id"] = source.get("outsource_user_id")
+            task["submitted_by_name"] = source.get("outsource_name", "")
+            task["source_pc_name"] = source.get("pc_name", "")
+
         totals = {user_id: 0 for user_id in selected_ids}
         for row in self.pending_assignments.find(
             {
@@ -4479,9 +4610,11 @@ class MongoAttendanceService(AttendanceService):
             int(row["id"]): base_count + (1 if index < remainder else 0)
             for index, row in enumerate(ordered_users)
         }
-        recipients = [
-            row for row in ordered_users for _ in range(allocations[int(row["id"])])
-        ]
+        recipients = _grouped_pending_notice_recipients(
+            tasks,
+            ordered_users,
+            allocations,
+        )
         new_count = sum(
             1 for task in tasks
             if task.get("status") == "unassigned" and task.get("submission_date") == clean_date

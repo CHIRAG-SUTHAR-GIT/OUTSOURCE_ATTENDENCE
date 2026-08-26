@@ -616,7 +616,7 @@ def _render_notice_theme() -> None:
         .notice-active-assignment-head,
         .notice-active-assignment-row {
             display: grid;
-            grid-template-columns: minmax(180px, 0.8fr) minmax(200px, 1.2fr);
+            grid-template-columns: minmax(170px, 0.8fr) minmax(190px, 1fr) minmax(190px, 1fr);
             gap: 0.75rem;
             align-items: center;
             padding: 0.38rem 0.65rem;
@@ -1036,7 +1036,9 @@ def _render_ack_cards(
             )
         submitted_by = row.get("submitted_by_name") or row.get("outsource_name")
         if _display_text(submitted_by, ""):
-            primary_context.append(f'By {escape(_display_text(submitted_by))}')
+            primary_context.append(
+                f'Submitted by {escape(_display_text(submitted_by))}'
+            )
         assignee = row.get("assignee_name")
         if _display_text(assignee, ""):
             primary_context.append(f'To {escape(_display_text(assignee))}')
@@ -1056,7 +1058,7 @@ def _render_ack_cards(
             secondary_context.append(f"Assigned {_notice_date_label(assignment_date)}")
         assigned_by = _display_text(row.get("assigned_by"), "")
         if assigned_by:
-            secondary_context.append(f"By {assigned_by}")
+            secondary_context.append(f"Assigned by {assigned_by}")
         if _display_text(assignee, "") and row.get("created_at"):
             secondary_context.append(
                 f"Held {_duration_text(_pending_notice_held_minutes(row))}"
@@ -1414,6 +1416,7 @@ def _render_active_assignment_list(assignments: pd.DataFrame) -> None:
         (
             '<div class="notice-active-assignment-row">'
             f'<strong>{escape(_assignment_ack_label(row))}</strong>'
+            f'<span>{escape(_display_text(row.get("submitted_by_name")))}</span>'
             f'<span>{escape(_display_text(row.get("assignee_name")))}</span>'
             '</div>'
         )
@@ -1422,7 +1425,8 @@ def _render_active_assignment_list(assignments: pd.DataFrame) -> None:
     st.markdown(
         '<div class="notice-active-assignment-list">'
         '<div class="notice-active-assignment-head">'
-        '<span>Complaint / ACK</span><span>Assigned employee</span></div>'
+        '<span>Complaint / ACK</span><span>Original submitter</span>'
+        '<span>Assigned employee</span></div>'
         f'{rows}</div>',
         unsafe_allow_html=True,
     )
@@ -1672,13 +1676,16 @@ def _render_employee_dashboard(
         if assigned.empty:
             st.success("You have no assigned ACK waiting for an update.")
         else:
-            assignment_options = {
-                (
+            assignment_options = {}
+            for _, row in assigned.iterrows():
+                submitter = _display_text(row.get("submitted_by_name"))
+                helpline = _display_text(row.get("source_pc_name"))
+                option_label = (
                     f"ACK {_assignment_ack_label(row)}  |  "
-                    f"{_display_text(row.get('source_remarks'))[:90]}"
-                ): int(row["id"])
-                for _, row in assigned.iterrows()
-            }
+                    f"Submitted by {submitter}  |  {helpline}  |  "
+                    f"{_display_text(row.get('source_remarks'))[:70]}"
+                )
+                assignment_options[option_label] = int(row["id"])
             selected_assignment = st.selectbox(
                 "Choose an ACK to update",
                 options=list(assignment_options.keys()),
@@ -1940,7 +1947,11 @@ def _render_auto_assignment(
                 for employee in preview
             ]
             st.markdown("\n".join(preview_lines))
-            st.caption("Remainder ACKs go first to employees with the lowest handled total.")
+            st.caption(
+                "Fair totals stay unchanged. ACKs from the same original submitter stay "
+                "together whenever those quotas allow; remainder ACKs still go first to "
+                "employees with the lowest handled total."
+            )
         else:
             st.caption("Select employees above to calculate the assignment.")
     with action_column:
