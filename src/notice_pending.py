@@ -538,11 +538,9 @@ def _render_notice_theme() -> None:
             padding: 0 !important;
         }
         html body .stApp .st-key-notice_assignee_picker [data-testid="stCheckbox"] label p {
-            overflow: hidden;
             font-size: 0.74rem !important;
             line-height: 1.15 !important;
-            text-overflow: ellipsis;
-            white-space: nowrap;
+            white-space: normal;
         }
         html body .stApp [data-testid="stMainBlockContainer"] code {
             font-family: "Cascadia Mono", Consolas, monospace !important;
@@ -945,14 +943,6 @@ def _display_text(value: Any, fallback: str = "-") -> str:
         return fallback
     cleaned = str(value).strip()
     return cleaned or fallback
-
-
-def _compact_employee_name(value: Any, fallback: str = "-") -> str:
-    """Show only the first and last parts when a stored name has middle parts."""
-    name_parts = _display_text(value, fallback).split()
-    if len(name_parts) <= 2:
-        return " ".join(name_parts)
-    return f"{name_parts[0]} {name_parts[-1]}"
 
 
 def _render_empty_state(message: str) -> None:
@@ -1396,7 +1386,7 @@ def _fair_allocation_preview(
     for index, row in enumerate(selected.to_dict("records")):
         preview.append(
             {
-                "name": _compact_employee_name(row["outsource_name"]),
+                "name": _display_text(row["outsource_name"]),
                 "handled": int(row["handled_total"]),
                 "open": int(row["open_count"]),
                 "receive": base_count + (1 if index < remainder else 0),
@@ -1424,7 +1414,7 @@ def _render_active_assignment_list(assignments: pd.DataFrame) -> None:
         (
             '<div class="notice-active-assignment-row">'
             f'<strong>{escape(_assignment_ack_label(row))}</strong>'
-            f'<span>{escape(_compact_employee_name(row.get("assignee_name")))}</span>'
+            f'<span>{escape(_display_text(row.get("assignee_name")))}</span>'
             '</div>'
         )
         for row in ordered.to_dict("records")
@@ -1915,7 +1905,7 @@ def _render_auto_assignment(
             with employee_column:
                 st.checkbox(
                     (
-                        f"{_compact_employee_name(employee['outsource_name'])}  ·  "
+                        f"{_display_text(employee['outsource_name'])}  ·  "
                         f"Handled {int(employee['handled_total'])}  ·  "
                         f"Open {int(employee['open_count'])}"
                     ),

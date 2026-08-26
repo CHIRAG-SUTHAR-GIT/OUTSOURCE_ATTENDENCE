@@ -1,29 +1,9 @@
-import pytest
 import pandas as pd
 
 from src import notice_pending
-from src.notice_pending import _compact_employee_name
 
 
-@pytest.mark.parametrize(
-    ("stored_name", "display_name"),
-    [
-        ("Ajit K Mithapara", "Ajit Mithapara"),
-        ("Akshit Parmar", "Akshit Parmar"),
-        ("DHAVAL KUMAR BHARAT BHAI DAVE", "DHAVAL DAVE"),
-        ("HITEN", "HITEN"),
-        ("  Disha   Rameshbhai   Parmar  ", "Disha Parmar"),
-        (None, "-"),
-    ],
-)
-def test_compact_employee_name_keeps_first_and_last_parts(
-    stored_name,
-    display_name,
-):
-    assert _compact_employee_name(stored_name) == display_name
-
-
-def test_active_assignment_list_maps_ack_to_compact_employee_name(monkeypatch):
+def test_active_assignment_list_maps_ack_to_full_employee_name(monkeypatch):
     rendered = {}
 
     def capture_markdown(body, **kwargs):
@@ -46,6 +26,22 @@ def test_active_assignment_list_maps_ack_to_compact_employee_name(monkeypatch):
 
     assert "Complaint / ACK" in rendered["body"]
     assert "00000000000042" in rendered["body"]
-    assert "Ajit Mithapara" in rendered["body"]
-    assert "Ajit K Mithapara" not in rendered["body"]
+    assert "Ajit K Mithapara" in rendered["body"]
     assert rendered["kwargs"]["unsafe_allow_html"] is True
+
+
+def test_allocation_preview_keeps_full_stored_employee_name():
+    totals = pd.DataFrame(
+        [
+            {
+                "outsource_user_id": 7,
+                "outsource_name": "PARMAR MITTAL ARVINDBHAI",
+                "handled_total": 0,
+                "open_count": 1,
+            }
+        ]
+    )
+
+    preview = notice_pending._fair_allocation_preview(totals, [7], 2)
+
+    assert preview[0]["name"] == "PARMAR MITTAL ARVINDBHAI"
