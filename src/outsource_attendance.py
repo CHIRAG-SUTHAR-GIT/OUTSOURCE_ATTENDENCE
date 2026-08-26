@@ -2741,6 +2741,100 @@ class AttendanceService:
                 ),
             )
 
+    def resolve_submitted_pending_notice_item(
+        self,
+        item_id: int,
+        status: str,
+        actor_role: str,
+        actor_name: str,
+        remarks: str = "",
+        employee_user_id: int | None = None,
+    ) -> None:
+        """Finalize an outstanding ACK by its original submitter or management."""
+        clean_status = str(status or "").strip().lower()
+        actor_role = str(actor_role or "").strip().lower()
+        clean_remarks = str(remarks or "").strip()
+        if clean_status not in {"completed", "closed"}:
+            raise ValueError("Submitted ACKs can be resolved only as Completed or Closed.")
+        if actor_role not in {"outsource", "observer", "admin"}:
+            raise ValueError("Only the original submitter, observer, or admin can resolve this ACK.")
+        if clean_status == "closed" and not clean_remarks:
+            raise ValueError("Remarks are required when an ACK is closed.")
+        actor_name = _clean_name(actor_name) or actor_role.title()
+        timestamp = _timestamp()
+
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            item = conn.execute(
+                """
+                SELECT
+                    i.id, i.status, i.current_assignment_id,
+                    s.outsource_user_id AS submitted_by_user_id,
+                    s.outsource_name AS submitted_by_name,
+                    s.acknowledgement_number,
+                    a.assignee_user_id, a.assignee_name
+                FROM pending_notice_items i
+                JOIN pending_notice_submissions s ON s.id = i.submission_id
+                LEFT JOIN pending_notice_assignments a ON a.id = i.current_assignment_id
+                WHERE i.id = ?
+                """,
+                (int(item_id),),
+            ).fetchone()
+            if item is None:
+                raise ValueError("Pending ACK not found.")
+            if item["status"] not in {"unassigned", "assigned", "pending"}:
+                raise ValueError("This ACK has already been completed or closed.")
+            if actor_role == "outsource" and (
+                employee_user_id is None
+                or int(item["submitted_by_user_id"]) != int(employee_user_id)
+            ):
+                raise ValueError("You can resolve only ACKs that you originally submitted.")
+
+            current_assignment_id = int(item["current_assignment_id"] or 0)
+            if current_assignment_id:
+                conn.execute(
+                    """
+                    UPDATE pending_notice_assignments
+                    SET status = ?, remarks = ?, status_updated_at = ?,
+                        status_updated_by = ?, action_status = ?, action_at = ?,
+                        action_by = ?, updated_at = ?
+                    WHERE id = ?
+                    """,
+                    (
+                        clean_status,
+                        clean_remarks,
+                        timestamp,
+                        actor_name,
+                        clean_status,
+                        timestamp,
+                        actor_name,
+                        timestamp,
+                        current_assignment_id,
+                    ),
+                )
+            conn.execute(
+                """
+                UPDATE pending_notice_items
+                SET status = ?, updated_at = ?
+                WHERE id = ?
+                """,
+                (clean_status, timestamp, int(item["id"])),
+            )
+            previous_assignee = _optional_text(item["assignee_name"]) or "Unassigned"
+            self._log_event(
+                conn,
+                "pending_notice_original_submission_resolved",
+                actor_role=actor_role,
+                actor_name=actor_name,
+                user_id=int(item["submitted_by_user_id"]),
+                details=(
+                    f"ACK {item['acknowledgement_number']} resolved as {clean_status} by "
+                    f"{actor_name}; original submitter {item['submitted_by_name']}; "
+                    f"previous assignee {previous_assignee}. "
+                    f"Remarks: {clean_remarks or 'None'}"
+                ),
+            )
+
     def admin_assign_pending_notice_item(
         self,
         item_id: int,
@@ -5048,6 +5142,89 @@ class MongoAttendanceService(AttendanceService):
             details=(
                 f"Assignment #{row['id']} for {row['assignee_name']} changed to "
                 f"{clean_status}. Remarks: {clean_remarks or 'None'}"
+            ),
+        )
+
+    def resolve_submitted_pending_notice_item(
+        self,
+        item_id: int,
+        status: str,
+        actor_role: str,
+        actor_name: str,
+        remarks: str = "",
+        employee_user_id: int | None = None,
+    ) -> None:
+        clean_status = str(status or "").strip().lower()
+        actor_role = str(actor_role or "").strip().lower()
+        clean_remarks = str(remarks or "").strip()
+        if clean_status not in {"completed", "closed"}:
+            raise ValueError("Submitted ACKs can be resolved only as Completed or Closed.")
+        if actor_role not in {"outsource", "observer", "admin"}:
+            raise ValueError("Only the original submitter, observer, or admin can resolve this ACK.")
+        if clean_status == "closed" and not clean_remarks:
+            raise ValueError("Remarks are required when an ACK is closed.")
+
+        item = self.pending_items.find_one({"id": int(item_id)})
+        if item is None:
+            raise ValueError("Pending ACK not found.")
+        if item.get("status") not in {"unassigned", "assigned", "pending"}:
+            raise ValueError("This ACK has already been completed or closed.")
+        source = self.pending_submissions.find_one({"id": int(item["submission_id"])})
+        if source is None:
+            raise ValueError("Original pending submission not found.")
+        if actor_role == "outsource" and (
+            employee_user_id is None
+            or int(source["outsource_user_id"]) != int(employee_user_id)
+        ):
+            raise ValueError("You can resolve only ACKs that you originally submitted.")
+
+        actor_name = _clean_name(actor_name) or actor_role.title()
+        timestamp = _timestamp()
+        current_assignment_id = item.get("current_assignment_id")
+        current_assignment = None
+        if current_assignment_id:
+            current_assignment = self.pending_assignments.find_one(
+                {"id": int(current_assignment_id)}
+            )
+        update_result = self.pending_items.update_one(
+            {
+                "id": int(item["id"]),
+                "status": {"$in": ["unassigned", "assigned", "pending"]},
+            },
+            {"$set": {"status": clean_status, "updated_at": timestamp}},
+        )
+        if not update_result.modified_count:
+            raise ValueError("This ACK was updated by someone else. Refresh and try again.")
+        if current_assignment_id:
+            self.pending_assignments.update_one(
+                {"id": int(current_assignment_id)},
+                {
+                    "$set": {
+                        "status": clean_status,
+                        "remarks": clean_remarks,
+                        "status_updated_at": timestamp,
+                        "status_updated_by": actor_name,
+                        "action_status": clean_status,
+                        "action_at": timestamp,
+                        "action_by": actor_name,
+                        "updated_at": timestamp,
+                    }
+                },
+            )
+        previous_assignee = _optional_text(
+            (current_assignment or {}).get("assignee_name")
+        ) or "Unassigned"
+        self._log_event(
+            None,
+            "pending_notice_original_submission_resolved",
+            actor_role=actor_role,
+            actor_name=actor_name,
+            user_id=int(source["outsource_user_id"]),
+            details=(
+                f"ACK {source.get('acknowledgement_number', '')} resolved as "
+                f"{clean_status} by {actor_name}; original submitter "
+                f"{source.get('outsource_name', '')}; previous assignee "
+                f"{previous_assignee}. Remarks: {clean_remarks or 'None'}"
             ),
         )
 

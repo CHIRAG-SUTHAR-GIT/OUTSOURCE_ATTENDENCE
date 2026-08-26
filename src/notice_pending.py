@@ -424,6 +424,38 @@ def _render_notice_theme() -> None:
             background: #252b27 !important;
             color: #ffffff !important;
         }
+        html body .stApp [data-testid="stSidebar"] .st-key-outsource_logout button,
+        html body .stApp [data-testid="stSidebar"] .st-key-observer_logout button,
+        html body .stApp [data-testid="stSidebar"] .st-key-admin_logout button {
+            min-height: 42px !important;
+            border: 1px solid #d66a62 !important;
+            background: #a83f38 !important;
+            color: #ffffff !important;
+            font-weight: 700 !important;
+        }
+        html body .stApp [data-testid="stSidebar"] .st-key-outsource_logout button p,
+        html body .stApp [data-testid="stSidebar"] .st-key-observer_logout button p,
+        html body .stApp [data-testid="stSidebar"] .st-key-admin_logout button p {
+            color: #ffffff !important;
+            font-weight: 700 !important;
+        }
+        html body .stApp [data-testid="stSidebar"] .st-key-outsource_logout button:hover,
+        html body .stApp [data-testid="stSidebar"] .st-key-observer_logout button:hover,
+        html body .stApp [data-testid="stSidebar"] .st-key-admin_logout button:hover {
+            border-color: #ef8a80 !important;
+            background: #c65349 !important;
+        }
+        html body .stApp [data-testid="stSidebar"] .st-key-notice_back_to_attendance button {
+            min-height: 42px !important;
+            border: 1px solid #79c99a !important;
+            background: #244c35 !important;
+            color: #ffffff !important;
+            font-weight: 700 !important;
+        }
+        html body .stApp [data-testid="stSidebar"] .st-key-notice_back_to_attendance button p {
+            color: #ffffff !important;
+            font-weight: 700 !important;
+        }
         html body .notice-hero {
             padding: 0 0 0.85rem;
             margin-bottom: 0.85rem;
@@ -998,7 +1030,11 @@ def _render_notice_account(auth: dict[str, Any], role: str) -> None:
             """,
             unsafe_allow_html=True,
         )
-        if st.button("Sign out", use_container_width=True, key=f"{role}_logout"):
+        if st.button(
+            f"Sign out of {role_label} Desk",
+            use_container_width=True,
+            key=f"{role}_logout",
+        ):
             _logout_authenticated_role(role)
 
 
@@ -1432,6 +1468,88 @@ def _render_active_assignment_list(assignments: pd.DataFrame) -> None:
     )
 
 
+def _render_submitted_ack_resolution(
+    service: AttendanceService,
+    items: pd.DataFrame,
+    *,
+    actor_role: str,
+    actor_name: str,
+    key_prefix: str,
+    employee_user_id: int | None = None,
+) -> None:
+    flash_key = f"{key_prefix}_flash"
+    flash_message = st.session_state.pop(flash_key, "")
+    if flash_message:
+        st.success(flash_message)
+    if items.empty:
+        st.caption("No outstanding submitted ACK is available to complete or close.")
+        return
+
+    item_options: dict[str, int] = {}
+    for row in items.to_dict("records"):
+        assignee_name = _display_text(row.get("assignee_name"), "Unassigned")
+        status_label = STATUS_LABELS.get(
+            _display_text(row.get("status"), "unassigned").lower(),
+            "Ready / Unassigned",
+        )
+        option_label = (
+            f"ACK {_assignment_ack_label(row)}  |  "
+            f"Submitted by {_display_text(row.get('submitted_by_name'))}  |  "
+            f"{status_label}  |  Assigned to {assignee_name}"
+        )
+        item_options[option_label] = int(row["item_id"])
+
+    selected_label = st.selectbox(
+        "ACK to complete or close",
+        options=list(item_options),
+        key=f"{key_prefix}_item",
+    )
+    selected_item_id = item_options[selected_label]
+    selected_row = items[items["item_id"].astype(int) == selected_item_id]
+    _render_ack_cards(
+        selected_row,
+        "Select an outstanding submitted ACK.",
+        limit=1,
+    )
+
+    with st.form(f"{key_prefix}_form"):
+        result_column, remarks_column = st.columns([0.32, 0.68])
+        with result_column:
+            result_label = st.radio(
+                "Final result",
+                options=["Completed", "Closed"],
+                key=f"{key_prefix}_result",
+            )
+        with remarks_column:
+            resolution_remarks = st.text_area(
+                "Resolution remarks",
+                placeholder="Required when closing the ACK.",
+                key=f"{key_prefix}_remarks",
+            )
+        submitted = st.form_submit_button(
+            f"Save {result_label}",
+            type="primary",
+            use_container_width=True,
+        )
+        if submitted:
+            try:
+                service.resolve_submitted_pending_notice_item(
+                    item_id=selected_item_id,
+                    status=result_label.lower(),
+                    actor_role=actor_role,
+                    actor_name=actor_name,
+                    remarks=resolution_remarks,
+                    employee_user_id=employee_user_id,
+                )
+                st.session_state[flash_key] = (
+                    f"ACK {_assignment_ack_label(selected_row.iloc[0])} marked "
+                    f"{result_label}. It was removed from every pending queue."
+                )
+                st.rerun()
+            except ValueError as exc:
+                st.error(str(exc))
+
+
 def _notice_auth_department(auth: dict[str, Any]) -> str:
     return _clean_department(auth.get("department") or auth.get("designation") or "")
 
@@ -1559,9 +1677,18 @@ def _render_employee_dashboard(
     pending_as_is = all_assignments[all_assignments["status"] == "pending"].copy()
     completed = all_assignments[all_assignments["status"] == "completed"].copy()
     closed = all_assignments[all_assignments["status"] == "closed"].copy()
+    submitted_outstanding = service.list_pending_notice_items(
+        status_filter="outstanding",
+        limit=5000,
+    )
+    if not submitted_outstanding.empty:
+        submitted_outstanding = submitted_outstanding[
+            submitted_outstanding["submitted_by_user_id"].astype(int) == employee_id
+        ].copy()
     _render_kpi_strip(
         [
             ("Assigned to me", len(assigned)),
+            ("My submitted pending", len(submitted_outstanding)),
             ("Returned to queue", len(pending_as_is)),
             ("Handled by me", len(completed) + len(closed)),
         ]
@@ -1749,6 +1876,29 @@ def _render_employee_dashboard(
                 _render_ack_cards(
                     pending_as_is,
                     "No ACK is waiting for reassignment.",
+                )
+
+    elif employee_view == "My Submitted ACKs":
+        _notice_heading(
+            "My submissions",
+            "Complete or close an ACK I submitted",
+            "This works even after the ACK was assigned. Saving a final result removes it from every pending queue.",
+        )
+        _render_submitted_ack_resolution(
+            service,
+            submitted_outstanding,
+            actor_role="outsource",
+            actor_name=employee_name,
+            key_prefix=f"notice_employee_source_resolution_{employee_id}",
+            employee_user_id=employee_id,
+        )
+        if not submitted_outstanding.empty:
+            with st.expander(
+                f"View all outstanding ACKs I submitted ({len(submitted_outstanding)})"
+            ):
+                _render_ack_cards(
+                    submitted_outstanding,
+                    "No submitted ACK is still pending.",
                 )
 
     else:
@@ -2144,6 +2294,20 @@ def _render_management_dashboard(
             st.caption(
                 f"{visible_employee_count} employee(s) · {len(visible_items)} pending ACK(s)"
             )
+            with st.expander(
+                f"Complete or close an ACK ({len(visible_items)})"
+            ):
+                st.caption(
+                    "Observers can finish any outstanding ACK. The final ACK is removed "
+                    "from ready, assigned, and reassignment queues immediately."
+                )
+                _render_submitted_ack_resolution(
+                    service,
+                    visible_items,
+                    actor_role=actor_role,
+                    actor_name=str(auth["name"]),
+                    key_prefix=f"notice_{actor_role}_source_resolution",
+                )
             _render_pending_employee_list(visible_items)
 
     elif management_view == "Distribute Queue":
@@ -2330,6 +2494,20 @@ def render_notice_pending_page() -> None:
     """Render the Notice-only pending workflow as a standalone app route."""
     _render_notice_theme()
     service = get_attendance_service()
+    saved_portal = st.session_state.get(
+        "notice_pending_portal_active",
+        st.session_state.get("notice_pending_portal", "Employee"),
+    )
+    if saved_portal not in NOTICE_ROLES:
+        saved_portal = "Employee"
+    portal_auth_role = {
+        "Employee": "outsource",
+        "Observer": "observer",
+        "Admin": "admin",
+    }[saved_portal]
+    portal_is_authenticated = bool(
+        st.session_state.get(_auth_key(portal_auth_role))
+    )
     with st.sidebar:
         st.markdown(
             """
@@ -2337,17 +2515,30 @@ def render_notice_pending_page() -> None:
                 <span>NP</span>
                 <div><strong>Notice Desk</strong><small>ACK queue</small></div>
             </div>
-            <div class="notice-sidebar-label">Workspace</div>
             """,
             unsafe_allow_html=True,
         )
-        portal = st.radio(
-            "Notice workspace",
-            options=NOTICE_ROLES,
-            format_func=lambda value: NOTICE_ROLE_LABELS[value],
-            label_visibility="collapsed",
-            key="notice_pending_portal",
-        )
+        if portal_is_authenticated:
+            portal = saved_portal
+            st.markdown(
+                f'<div class="notice-sidebar-label">{escape(NOTICE_ROLE_LABELS[portal])}</div>',
+                unsafe_allow_html=True,
+            )
+        else:
+            st.markdown(
+                '<div class="notice-sidebar-label">Choose your workspace</div>',
+                unsafe_allow_html=True,
+            )
+            if "notice_pending_portal" not in st.session_state:
+                st.session_state["notice_pending_portal"] = saved_portal
+            portal = st.radio(
+                "Notice workspace",
+                options=NOTICE_ROLES,
+                format_func=lambda value: NOTICE_ROLE_LABELS[value],
+                label_visibility="collapsed",
+                key="notice_pending_portal",
+            )
+            st.session_state["notice_pending_portal_active"] = portal
 
     st.markdown(
         """
@@ -2370,7 +2561,12 @@ def render_notice_pending_page() -> None:
                 )
                 employee_view = st.radio(
                     "Employee menu",
-                    options=["Submit Pending ACK", "My Assigned Work", "My Records"],
+                    options=[
+                        "Submit Pending ACK",
+                        "My Assigned Work",
+                        "My Submitted ACKs",
+                        "My Records",
+                    ],
                     label_visibility="collapsed",
                     key=f"notice_employee_view_{int(auth['id'])}",
                 )

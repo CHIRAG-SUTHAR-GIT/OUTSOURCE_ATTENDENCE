@@ -946,6 +946,119 @@ def test_outstanding_notice_list_excludes_completed_and_closed(tmp_path):
     assert outstanding["source_pc_name"].tolist() == ["HELPLINE 6"]
 
 
+def test_original_submitter_and_observer_can_finalize_submitted_notice_acks(tmp_path):
+    service = AttendanceService(tmp_path / "attendance.sqlite")
+    original_submitter = service.add_user(
+        "Original Submitter",
+        "outsource",
+        "9000000154",
+        department="Notice",
+    )
+    another_employee = service.add_user(
+        "Another Employee",
+        "outsource",
+        "9000000155",
+        department="Notice",
+    )
+    assigned_employee = service.add_user(
+        "Assigned Employee",
+        "outsource",
+        "9000000156",
+        department="Notice",
+    )
+    submitted_at = datetime(2026, 8, 24, 20, 0, tzinfo=IST)
+    _submit_notice_acks(
+        service,
+        original_submitter,
+        2,
+        submitted_at,
+        start=2650,
+        pc_name="HELPLINE 6",
+        remarks="Original submitter resolution test.",
+    )
+    service.auto_assign_pending_notice(
+        [assigned_employee],
+        actor_role="observer",
+        actor_name="Notice Observer",
+        assignment_date="2026-08-24",
+    )
+    assigned_items = service.list_pending_notice_items(status_filter="outstanding")
+
+    with pytest.raises(ValueError, match="originally submitted"):
+        service.resolve_submitted_pending_notice_item(
+            item_id=int(assigned_items.iloc[0]["item_id"]),
+            status="completed",
+            actor_role="outsource",
+            actor_name="Another Employee",
+            employee_user_id=another_employee,
+        )
+
+    service.resolve_submitted_pending_notice_item(
+        item_id=int(assigned_items.iloc[0]["item_id"]),
+        status="completed",
+        actor_role="outsource",
+        actor_name="Original Submitter",
+        employee_user_id=original_submitter,
+    )
+    service.resolve_submitted_pending_notice_item(
+        item_id=int(assigned_items.iloc[1]["item_id"]),
+        status="closed",
+        actor_role="observer",
+        actor_name="Notice Observer",
+        remarks="Observer confirmed that no more action is needed.",
+    )
+
+    assert service.list_pending_notice_items(status_filter="outstanding").empty
+    assert service.list_pending_notice_assignments(status_filter="assigned").empty
+    assigned_history = service.list_pending_notice_assignments(
+        status_filter="handled",
+        current_only=False,
+    )
+    assert set(assigned_history["status"].tolist()) == {"completed", "closed"}
+    assert set(assigned_history["action_by"].tolist()) == {
+        "Original Submitter",
+        "Notice Observer",
+    }
+
+    _submit_notice_acks(
+        service,
+        original_submitter,
+        1,
+        submitted_at,
+        start=2652,
+        pc_name="HELPLINE 6",
+        remarks="Resolve this before it is assigned.",
+    )
+    unassigned_item = service.list_pending_notice_items(
+        status_filter="outstanding"
+    ).iloc[0]
+    with pytest.raises(ValueError, match="Remarks are required"):
+        service.resolve_submitted_pending_notice_item(
+            item_id=int(unassigned_item["item_id"]),
+            status="closed",
+            actor_role="outsource",
+            actor_name="Original Submitter",
+            employee_user_id=original_submitter,
+        )
+    service.resolve_submitted_pending_notice_item(
+        item_id=int(unassigned_item["item_id"]),
+        status="completed",
+        actor_role="outsource",
+        actor_name="Original Submitter",
+        employee_user_id=original_submitter,
+    )
+
+    all_items = service.list_pending_notice_items(status_filter="all")
+    assert set(all_items["status"].tolist()) == {"completed", "closed"}
+    assert service.list_pending_notice_items(status_filter="outstanding").empty
+    metrics = service.get_pending_notice_metrics("2026-08-24")
+    assert metrics["ready_to_assign"] == 0
+    assert metrics["assigned_today"] == 0
+    assert metrics["outstanding"] == 0
+    assert metrics["completed"] == 2
+    assert metrics["closed"] == 1
+
+
 def test_observer_has_manual_notice_assignment_and_status_rights(tmp_path):
     service = AttendanceService(tmp_path / "attendance.sqlite")
     first_notice = service.add_user(

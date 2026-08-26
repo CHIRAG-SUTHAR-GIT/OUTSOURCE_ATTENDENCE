@@ -392,20 +392,36 @@ def main() -> None:
     )
     apply_professional_theme()
 
-    with st.sidebar:
-        st.title("Attendance")
-        st.markdown(
-            '<div class="attendance-accent-line"><span></span><span></span><span></span><span></span></div>',
-            unsafe_allow_html=True,
-        )
-        selected_page = st.radio(
-            "Open page",
-            options=list(PAGES.keys()),
-            label_visibility="collapsed",
-            key="main_navigation",
-        )
-        st.divider()
-        st.caption("Outsource attendance system")
+    notice_mode = bool(st.session_state.get("notice_mode_active", False))
+    if notice_mode:
+        selected_page = "Notice Pending"
+        with st.sidebar:
+            if st.button(
+                "← Back to Attendance",
+                use_container_width=True,
+                key="notice_back_to_attendance",
+            ):
+                st.session_state["notice_mode_active"] = False
+                st.session_state["main_navigation"] = "Outsource Login"
+                st.rerun()
+    else:
+        with st.sidebar:
+            st.title("Attendance")
+            st.markdown(
+                '<div class="attendance-accent-line"><span></span><span></span><span></span><span></span></div>',
+                unsafe_allow_html=True,
+            )
+            selected_page = st.radio(
+                "Open page",
+                options=list(PAGES.keys()),
+                label_visibility="collapsed",
+                key="main_navigation",
+            )
+            if selected_page == "Notice Pending":
+                st.session_state["notice_mode_active"] = True
+                st.rerun()
+            st.divider()
+            st.caption("Outsource attendance system")
 
     PAGES[selected_page]()
 
