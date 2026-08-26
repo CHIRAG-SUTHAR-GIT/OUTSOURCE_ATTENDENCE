@@ -514,6 +514,36 @@ def _render_notice_theme() -> None:
             border-color: #5ca97c !important;
             box-shadow: 0 0 0 2px rgba(92, 169, 124, 0.13) !important;
         }
+        html body .stApp .st-key-notice_assignee_picker [data-testid="stVerticalBlock"] {
+            gap: 0.18rem !important;
+        }
+        html body .stApp .st-key-notice_assignee_picker [data-testid="stTextInput"] {
+            margin-bottom: 0.08rem !important;
+        }
+        html body .stApp .st-key-notice_assignee_picker [data-testid="stTextInput"] div[data-baseweb="input"] > div,
+        html body .stApp .st-key-notice_assignee_picker .stButton > button {
+            min-height: 32px !important;
+            height: 32px !important;
+        }
+        html body .stApp .st-key-notice_assignee_picker [data-testid="stTextInput"] input,
+        html body .stApp .st-key-notice_assignee_picker .stButton > button p {
+            font-size: 0.75rem !important;
+        }
+        html body .stApp .st-key-notice_assignee_picker [data-testid="stCheckbox"] {
+            min-height: 23px !important;
+            margin: 0 !important;
+        }
+        html body .stApp .st-key-notice_assignee_picker [data-testid="stCheckbox"] label {
+            min-height: 23px !important;
+            padding: 0 !important;
+        }
+        html body .stApp .st-key-notice_assignee_picker [data-testid="stCheckbox"] label p {
+            overflow: hidden;
+            font-size: 0.74rem !important;
+            line-height: 1.15 !important;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+        }
         html body .stApp [data-testid="stMainBlockContainer"] code {
             font-family: "Cascadia Mono", Consolas, monospace !important;
         }
@@ -576,6 +606,43 @@ def _render_notice_theme() -> None:
             border: 1px solid #dfe1dc;
             border-radius: 7px;
             background: #ffffff;
+        }
+        .notice-active-assignment-list {
+            overflow-y: auto;
+            max-height: 250px;
+            margin: 0.15rem 0 0.65rem;
+            border: 1px solid #e1e4df;
+            border-radius: 6px;
+            background: #ffffff;
+        }
+        .notice-active-assignment-head,
+        .notice-active-assignment-row {
+            display: grid;
+            grid-template-columns: minmax(180px, 0.8fr) minmax(200px, 1.2fr);
+            gap: 0.75rem;
+            align-items: center;
+            padding: 0.38rem 0.65rem;
+        }
+        .notice-active-assignment-head {
+            position: sticky;
+            top: 0;
+            z-index: 1;
+            color: #7b827b;
+            background: #f3f4f1;
+            font-size: 0.62rem;
+            font-weight: 650;
+            text-transform: uppercase;
+        }
+        .notice-active-assignment-row {
+            border-top: 1px solid #eceee9;
+            color: #303630;
+            font-size: 0.74rem;
+        }
+        .notice-active-assignment-row strong {
+            color: #1f5f3d !important;
+            font-family: "Cascadia Mono", Consolas, monospace !important;
+            font-size: 0.73rem;
+            font-weight: 650;
         }
         .notice-list-head,
         .notice-list-row {
@@ -878,6 +945,14 @@ def _display_text(value: Any, fallback: str = "-") -> str:
         return fallback
     cleaned = str(value).strip()
     return cleaned or fallback
+
+
+def _compact_employee_name(value: Any, fallback: str = "-") -> str:
+    """Show only the first and last parts when a stored name has middle parts."""
+    name_parts = _display_text(value, fallback).split()
+    if len(name_parts) <= 2:
+        return " ".join(name_parts)
+    return f"{name_parts[0]} {name_parts[-1]}"
 
 
 def _render_empty_state(message: str) -> None:
@@ -1321,7 +1396,7 @@ def _fair_allocation_preview(
     for index, row in enumerate(selected.to_dict("records")):
         preview.append(
             {
-                "name": _display_text(row["outsource_name"]),
+                "name": _compact_employee_name(row["outsource_name"]),
                 "handled": int(row["handled_total"]),
                 "open": int(row["open_count"]),
                 "receive": base_count + (1 if index < remainder else 0),
@@ -1335,6 +1410,32 @@ def _assignment_ack_label(row: Any) -> str:
     if len(acknowledgement_number) == 14 and acknowledgement_number.isdigit():
         return acknowledgement_number
     return f"Legacy work #{int(row.get('item_id') or 0)}"
+
+
+def _render_active_assignment_list(assignments: pd.DataFrame) -> None:
+    if assignments.empty:
+        st.caption("No complaint is currently assigned.")
+        return
+    ordered = assignments.sort_values(
+        by=["assignee_name", "source_acknowledgement_number", "id"],
+        ascending=[True, True, True],
+    )
+    rows = "".join(
+        (
+            '<div class="notice-active-assignment-row">'
+            f'<strong>{escape(_assignment_ack_label(row))}</strong>'
+            f'<span>{escape(_compact_employee_name(row.get("assignee_name")))}</span>'
+            '</div>'
+        )
+        for row in ordered.to_dict("records")
+    )
+    st.markdown(
+        '<div class="notice-active-assignment-list">'
+        '<div class="notice-active-assignment-head">'
+        '<span>Complaint / ACK</span><span>Assigned employee</span></div>'
+        f'{rows}</div>',
+        unsafe_allow_html=True,
+    )
 
 
 def _notice_auth_department(auth: dict[str, Any]) -> str:
@@ -1728,7 +1829,13 @@ def _render_auto_assignment(
     if flash_message:
         st.success(flash_message)
     assigned_count = len(assigned_now)
-    with st.expander(f"Queue control  ·  {assigned_count} ACK(s) currently assigned"):
+    complaint_label = "complaint" if assigned_count == 1 else "complaints"
+    with st.expander(
+        f"Active assigned list  ·  {assigned_count} {complaint_label}"
+    ):
+        _render_active_assignment_list(assigned_now)
+
+    with st.expander("Queue control  ·  Return active assignments"):
         st.caption(
             "Return every currently assigned ACK to the ready queue. The previous employee, "
             "assignment time, return time, and held duration stay in Track Work."
@@ -1761,8 +1868,11 @@ def _render_auto_assignment(
     if totals.empty:
         return
     employee_rows = totals.to_dict("records")
-    st.markdown("**Receiving-shift employees**")
-    search_column, select_all_column, clear_column = st.columns([0.68, 0.16, 0.16])
+    employee_picker = st.container(key="notice_assignee_picker", gap="small")
+    employee_picker.markdown("**Receiving-shift employees**")
+    search_column, select_all_column, clear_column = employee_picker.columns(
+        [0.64, 0.18, 0.18]
+    )
     employee_search = search_column.text_input(
         "Find employee",
         placeholder="Type a name",
@@ -1795,17 +1905,17 @@ def _render_auto_assignment(
         if not employee_search
         or employee_search.casefold() in _display_text(employee["outsource_name"]).casefold()
     ]
-    for start in range(0, len(visible_employee_rows), 2):
-        employee_columns = st.columns(2)
+    for start in range(0, len(visible_employee_rows), 3):
+        employee_columns = employee_picker.columns(3, gap="small")
         for employee_column, employee in zip(
             employee_columns,
-            visible_employee_rows[start:start + 2],
+            visible_employee_rows[start:start + 3],
         ):
             employee_id = int(employee["outsource_user_id"])
             with employee_column:
                 st.checkbox(
                     (
-                        f"{_display_text(employee['outsource_name'])}  ·  "
+                        f"{_compact_employee_name(employee['outsource_name'])}  ·  "
                         f"Handled {int(employee['handled_total'])}  ·  "
                         f"Open {int(employee['open_count'])}"
                     ),
