@@ -62,6 +62,12 @@ SHIFT_LABELS = {
     "N": "Night",
     "O": "Other",
 }
+NOTICE_SHIFT_SCHEME = "notice_3_shift_v1"
+NOTICE_SHIFT_LABELS = {
+    "M": "Morning",
+    "E": "Evening",
+    "N": "Night",
+}
 SHIFT_TOTAL_COLUMNS = {
     "M": "Total M",
     "G": "Total G",
@@ -99,6 +105,18 @@ def classify_shift(moment: datetime | time) -> tuple[str, str]:
     if 19 <= hour <= 21:
         return "N", SHIFT_LABELS["N"]
     return "O", SHIFT_LABELS["O"]
+
+
+def classify_notice_shift(moment: datetime | time) -> tuple[str, str]:
+    """Classify Notice work into its dedicated three-shift schedule."""
+    notice_time = moment.timetz() if isinstance(moment, datetime) else moment
+    hour = notice_time.hour
+
+    if 8 <= hour < 14:
+        return "M", NOTICE_SHIFT_LABELS["M"]
+    if 14 <= hour < 20:
+        return "E", NOTICE_SHIFT_LABELS["E"]
+    return "N", NOTICE_SHIFT_LABELS["N"]
 
 
 def get_default_db_path(path: str | os.PathLike[str] | None = None) -> Path:
@@ -721,6 +739,7 @@ class AttendanceService:
                     submission_date TEXT NOT NULL,
                     shift_code TEXT NOT NULL,
                     shift_name TEXT NOT NULL,
+                    shift_scheme TEXT NOT NULL DEFAULT 'notice_3_shift_v1',
                     acknowledgement_number TEXT,
                     pending_count INTEGER NOT NULL CHECK (pending_count >= 0),
                     remarks TEXT NOT NULL,
@@ -868,6 +887,32 @@ class AttendanceService:
             conn.execute(
                 "ALTER TABLE pending_notice_submissions ADD COLUMN acknowledgement_number TEXT"
             )
+        if "shift_scheme" not in existing_columns:
+            conn.execute(
+                "ALTER TABLE pending_notice_submissions ADD COLUMN shift_scheme TEXT"
+            )
+        conn.execute(
+            """
+            UPDATE pending_notice_submissions
+            SET shift_code = CASE
+                    WHEN CAST(SUBSTR(created_at, 12, 2) AS INTEGER) >= 8
+                     AND CAST(SUBSTR(created_at, 12, 2) AS INTEGER) < 14 THEN 'M'
+                    WHEN CAST(SUBSTR(created_at, 12, 2) AS INTEGER) >= 14
+                     AND CAST(SUBSTR(created_at, 12, 2) AS INTEGER) < 20 THEN 'E'
+                    ELSE 'N'
+                END,
+                shift_name = CASE
+                    WHEN CAST(SUBSTR(created_at, 12, 2) AS INTEGER) >= 8
+                     AND CAST(SUBSTR(created_at, 12, 2) AS INTEGER) < 14 THEN 'Morning'
+                    WHEN CAST(SUBSTR(created_at, 12, 2) AS INTEGER) >= 14
+                     AND CAST(SUBSTR(created_at, 12, 2) AS INTEGER) < 20 THEN 'Evening'
+                    ELSE 'Night'
+                END,
+                shift_scheme = ?
+            WHERE COALESCE(shift_scheme, '') <> ?
+            """,
+            (NOTICE_SHIFT_SCHEME, NOTICE_SHIFT_SCHEME),
+        )
         conn.execute("DROP INDEX IF EXISTS idx_pending_notice_submission_once")
         conn.execute(
             """
@@ -1675,7 +1720,7 @@ class AttendanceService:
             raise ValueError("Remarks are required for the pending acknowledgement.")
 
         submitted_time = _coerce_ist(submitted_at)
-        shift_code, shift_name = classify_shift(submitted_time)
+        shift_code, shift_name = classify_notice_shift(submitted_time)
         timestamp = _timestamp()
         with self._connect() as conn:
             user = conn.execute(
@@ -1696,10 +1741,10 @@ class AttendanceService:
                     """
                     INSERT INTO pending_notice_submissions (
                         outsource_user_id, outsource_name, pc_name, submission_date,
-                        shift_code, shift_name, acknowledgement_number,
+                        shift_code, shift_name, shift_scheme, acknowledgement_number,
                         pending_count, remarks, created_at
                     )
-                    VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
                     """,
                     (
                         int(user["id"]),
@@ -1708,6 +1753,7 @@ class AttendanceService:
                         submitted_time.date().isoformat(),
                         shift_code,
                         shift_name,
+                        NOTICE_SHIFT_SCHEME,
                         clean_acknowledgement_number,
                         clean_remarks,
                         timestamp,
@@ -3920,6 +3966,24 @@ class MongoAttendanceService(AttendanceService):
             [("submission_date", ASCENDING), ("shift_code", ASCENDING), ("created_at", DESCENDING)],
             name="idx_pending_notice_submission_date_shift",
         )
+        for legacy_notice in self.pending_submissions.find(
+            {"shift_scheme": {"$ne": NOTICE_SHIFT_SCHEME}},
+            {"_id": 1, "created_at": 1},
+        ):
+            submitted_time = _optional_datetime(legacy_notice.get("created_at"))
+            shift_code, shift_name = classify_notice_shift(
+                submitted_time or now_ist()
+            )
+            self.pending_submissions.update_one(
+                {"_id": legacy_notice["_id"]},
+                {
+                    "$set": {
+                        "shift_code": shift_code,
+                        "shift_name": shift_name,
+                        "shift_scheme": NOTICE_SHIFT_SCHEME,
+                    }
+                },
+            )
         self.pending_items.create_index(
             [("submission_id", ASCENDING), ("item_number", ASCENDING)],
             unique=True,
@@ -4436,7 +4500,7 @@ class MongoAttendanceService(AttendanceService):
             raise ValueError("Pending acknowledgements are available only to active Notice employees.")
 
         submitted_time = _coerce_ist(submitted_at)
-        shift_code, shift_name = classify_shift(submitted_time)
+        shift_code, shift_name = classify_notice_shift(submitted_time)
         timestamp = _timestamp()
         submission_id = self._next_id("pending_notice_submissions")
         submission_doc = {
@@ -4447,6 +4511,7 @@ class MongoAttendanceService(AttendanceService):
             "submission_date": submitted_time.date().isoformat(),
             "shift_code": shift_code,
             "shift_name": shift_name,
+            "shift_scheme": NOTICE_SHIFT_SCHEME,
             "acknowledgement_number": clean_acknowledgement_number,
             "pending_count": 1,
             "remarks": clean_remarks,

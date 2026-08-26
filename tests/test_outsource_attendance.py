@@ -14,6 +14,7 @@ from src.outsource_attendance import (
     WINDOWS_APP_DATA_DIR,
     AttendanceService,
     MongoAttendanceService,
+    classify_notice_shift,
     classify_shift,
     get_default_db_path,
     get_local_pc_name,
@@ -89,6 +90,17 @@ def test_classify_shift_boundaries():
     assert classify_shift(time(19, 0))[0] == "N"
     assert classify_shift(time(21, 59))[0] == "N"
     assert classify_shift(time(22, 0))[0] == "O"
+
+
+def test_notice_shift_boundaries_use_only_morning_evening_and_night():
+    assert classify_notice_shift(time(7, 59)) == ("N", "Night")
+    assert classify_notice_shift(time(8, 0)) == ("M", "Morning")
+    assert classify_notice_shift(time(13, 59)) == ("M", "Morning")
+    assert classify_notice_shift(time(14, 0)) == ("E", "Evening")
+    assert classify_notice_shift(time(19, 59)) == ("E", "Evening")
+    assert classify_notice_shift(time(20, 0)) == ("N", "Night")
+    assert classify_notice_shift(time(23, 59)) == ("N", "Night")
+    assert classify_notice_shift(time(0, 0)) == ("N", "Night")
 
 
 def test_default_db_path_prefers_env_override(monkeypatch, tmp_path):
@@ -758,6 +770,99 @@ def test_notice_pending_is_notice_only_and_independent_of_attendance(tmp_path):
             pc_name="HELPLINE 17",
             submitted_at=datetime(2026, 8, 25, 20, 0, tzinfo=IST),
         )
+
+
+def test_notice_submissions_use_the_dedicated_three_shift_schedule(tmp_path):
+    service = AttendanceService(tmp_path / "attendance.sqlite")
+    notice_user = service.add_user(
+        "Three Shift Notice User",
+        "outsource",
+        "9000000003",
+        department="Notice",
+    )
+    submissions = [
+        ("00000000000301", datetime(2026, 8, 26, 8, 0, tzinfo=IST)),
+        ("00000000000302", datetime(2026, 8, 26, 14, 0, tzinfo=IST)),
+        ("00000000000303", datetime(2026, 8, 26, 20, 0, tzinfo=IST)),
+    ]
+    for acknowledgement_number, submitted_at in submissions:
+        service.submit_pending_notice(
+            notice_user,
+            acknowledgement_number=acknowledgement_number,
+            remarks="Dedicated Notice shift test.",
+            pc_name="HELPLINE 1",
+            submitted_at=submitted_at,
+        )
+
+    reports = service.list_pending_notice_submissions(outsource_user_id=notice_user)
+    shifts_by_ack = {
+        row["acknowledgement_number"]: (row["shift_code"], row["shift_name"])
+        for row in reports.to_dict("records")
+    }
+    assert shifts_by_ack == {
+        "00000000000301": ("M", "Morning"),
+        "00000000000302": ("E", "Evening"),
+        "00000000000303": ("N", "Night"),
+    }
+    assert set(reports["shift_code"].tolist()) == {"M", "E", "N"}
+    assert set(reports["shift_name"].tolist()) == {"Morning", "Evening", "Night"}
+
+
+def test_legacy_notice_shifts_are_migrated_without_general_or_other(tmp_path):
+    database_path = tmp_path / "attendance.sqlite"
+    service = AttendanceService(database_path)
+    notice_user = service.add_user(
+        "Legacy Notice User",
+        "outsource",
+        "9000000004",
+        department="Notice",
+    )
+    legacy_rows = [
+        ("00000000000401", "M", "Morning", "2026-08-26T07:59:00+05:30"),
+        ("00000000000402", "E", "Evening", "2026-08-26T13:59:00+05:30"),
+        ("00000000000403", "N", "Night", "2026-08-26T19:59:00+05:30"),
+        ("00000000000404", "O", "Other", "2026-08-26T20:00:00+05:30"),
+    ]
+    with service._connect() as conn:
+        conn.executemany(
+            """
+            INSERT INTO pending_notice_submissions (
+                outsource_user_id, outsource_name, pc_name, submission_date,
+                shift_code, shift_name, shift_scheme, acknowledgement_number,
+                pending_count, remarks, created_at
+            )
+            VALUES (?, ?, 'HELPLINE 1', '2026-08-26', ?, ?, 'legacy', ?, 1, ?, ?)
+            """,
+            [
+                (
+                    notice_user,
+                    "Legacy Notice User",
+                    shift_code,
+                    shift_name,
+                    acknowledgement_number,
+                    "Legacy shift migration test.",
+                    created_at,
+                )
+                for acknowledgement_number, shift_code, shift_name, created_at in legacy_rows
+            ],
+        )
+
+    migrated_service = AttendanceService(database_path)
+    reports = migrated_service.list_pending_notice_submissions(
+        outsource_user_id=notice_user
+    )
+    shifts_by_ack = {
+        row["acknowledgement_number"]: (row["shift_code"], row["shift_name"])
+        for row in reports.to_dict("records")
+    }
+    assert shifts_by_ack == {
+        "00000000000401": ("N", "Night"),
+        "00000000000402": ("M", "Morning"),
+        "00000000000403": ("E", "Evening"),
+        "00000000000404": ("N", "Night"),
+    }
+    assert "General" not in set(reports["shift_name"].tolist())
+    assert "Other" not in set(reports["shift_name"].tolist())
 
 
 def test_notice_pending_carries_7_into_next_days_43_for_total_50(tmp_path):

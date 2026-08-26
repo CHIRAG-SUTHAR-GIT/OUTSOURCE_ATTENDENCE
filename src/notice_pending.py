@@ -22,7 +22,7 @@ from src.outsource_attendance import (
     _optional_datetime,
     _pending_notice_flow_outcome,
     _pending_notice_held_minutes,
-    classify_shift,
+    classify_notice_shift,
     get_attendance_service,
     now_ist,
     verify_password,
@@ -42,6 +42,12 @@ STATUS_LABELS = {
     "closed": "Closed",
     "unassigned": "Unassigned",
     "superseded": "Reassigned",
+}
+NOTICE_SHIFT_FILTERS = {
+    "All shifts": None,
+    "Morning (8 AM - 2 PM)": "M",
+    "Evening (2 PM - 8 PM)": "E",
+    "Night (8 PM - 8 AM)": "N",
 }
 
 
@@ -1657,7 +1663,7 @@ def _render_employee_dashboard(
     employee_id = int(auth["id"])
     employee_name = str(auth["name"])
     current_time = now_ist()
-    shift_code, shift_name = classify_shift(current_time)
+    shift_code, shift_name = classify_notice_shift(current_time)
     st.markdown(
         '<div class="notice-context-line">'
         f'<span><strong>{escape(employee_name)}</strong></span>'
@@ -2252,10 +2258,6 @@ def _render_management_dashboard(
         if pending_items.empty:
             _render_empty_state("No pending ACK remains for this handover date.")
         else:
-            shift_codes = sorted(
-                pending_items["shift_code"].dropna().astype(str).unique(),
-                key=str.casefold,
-            )
             search_column, shift_filter_column = st.columns([0.7, 0.3])
             with search_column:
                 employee_search = st.text_input(
@@ -2266,7 +2268,7 @@ def _render_management_dashboard(
             with shift_filter_column:
                 shift_filter = st.selectbox(
                     "Shift",
-                    options=["All shifts", *shift_codes],
+                    options=list(NOTICE_SHIFT_FILTERS),
                     key=f"notice_{actor_role}_submission_shift",
                 )
             visible_items = pending_items
@@ -2282,9 +2284,10 @@ def _render_management_dashboard(
                         regex=False,
                     )
                 ]
-            if shift_filter != "All shifts":
+            selected_shift_code = NOTICE_SHIFT_FILTERS[shift_filter]
+            if selected_shift_code:
                 visible_items = visible_items[
-                    visible_items["shift_code"].astype(str) == shift_filter
+                    visible_items["shift_code"].astype(str) == selected_shift_code
                 ]
             visible_employee_count = (
                 visible_items["submitted_by_user_id"].nunique()
