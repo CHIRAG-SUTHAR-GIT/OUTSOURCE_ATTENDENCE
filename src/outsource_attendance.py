@@ -6797,6 +6797,7 @@ def _render_admin_export(service: AttendanceService) -> None:
     monthly_tab, yearly_tab = st.tabs(["Monthly", "Yearly"])
 
     with monthly_tab:
+        st.caption(f"One Excel file with separate attendance sheets for {DEFAULT_AGENCY} and {VRAJ_AGENCY}.")
         month = st.selectbox(
             "Export month",
             options=_month_options(service),

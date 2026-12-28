@@ -421,7 +421,10 @@ def main() -> None:
                 st.session_state["notice_mode_active"] = True
                 st.rerun()
             st.divider()
-            st.caption("Outsource attendance system")
+            if selected_page == "Admin Panel":
+                st.caption("Manage agencies in Users. Download both agency sheets in Export → Monthly.")
+            else:
+                st.caption("Outsource attendance system")
 
     PAGES[selected_page]()
 
