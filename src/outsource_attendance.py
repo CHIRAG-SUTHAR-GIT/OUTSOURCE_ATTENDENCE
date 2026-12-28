@@ -44,6 +44,9 @@ DEFAULT_ADMIN_PASSWORD = "admin123"
 ADMIN_SETTINGS_ID = "admin_auth"
 WINDOWS_APP_DATA_DIR = "OutsourceAttendance"
 ATTENDANCE_PERCENT_BASE_DAYS = 26
+DEFAULT_AGENCY = "Real Enterprise"
+VRAJ_AGENCY = "Vraj Enterprise"
+AGENCIES = (DEFAULT_AGENCY, VRAJ_AGENCY)
 VALID_USER_ROLES = {"observer", "outsource"}
 VALID_DECISIONS = {"accepted", "rejected"}
 NOTICE_DEPARTMENT = "Notice"
@@ -150,6 +153,14 @@ def _clean_name(value: str) -> str:
 
 def _clean_text(value: str) -> str:
     return " ".join(str(value or "").strip().split())
+
+
+def _clean_agency(role: str, agency: str) -> str:
+    if role != "outsource":
+        return ""
+    if agency not in AGENCIES:
+        raise ValueError("Select Real Enterprise or Vraj Enterprise.")
+    return agency
 
 
 def _clean_gender(value: Any) -> str:
@@ -861,6 +872,10 @@ class AttendanceService:
         for column, statement in migrations.items():
             if column not in existing_columns:
                 conn.execute(statement)
+        conn.execute(
+            "UPDATE users SET agency = ? WHERE role = 'outsource' AND TRIM(COALESCE(agency, '')) = ''",
+            (DEFAULT_AGENCY,),
+        )
 
         conn.execute(
             """
@@ -1061,6 +1076,7 @@ class AttendanceService:
         department: str = "",
         study: str = "",
         created_by: str = "Admin",
+        agency: str = DEFAULT_AGENCY,
     ) -> int:
         """Add an observer or outsource user."""
         role = str(role or "").strip().lower()
@@ -1102,7 +1118,7 @@ class AttendanceService:
                         clean_mobile,
                         password_hash,
                         role,
-                        "",
+                        _clean_agency(role, agency),
                         _clean_text(designation) or clean_department,
                         clean_gender,
                         clean_department,
@@ -1156,7 +1172,7 @@ class AttendanceService:
                             clean_mobile,
                             clean_mobile,
                             password_hash,
-                            "",
+                            _clean_agency(role, agency),
                             _clean_text(designation) or clean_department,
                             clean_gender,
                             clean_department,
@@ -1194,6 +1210,7 @@ class AttendanceService:
         study: str = "",
         password: str = "",
         actor_name: str = "Admin",
+        agency: str | None = None,
     ) -> None:
         """Update user details and optionally reset the login password."""
         role = str(role or "").strip().lower()
@@ -1235,6 +1252,12 @@ class AttendanceService:
             str(details or "").strip(),
             _timestamp(),
         ]
+        if agency is not None or role == "observer":
+            set_clauses.append("agency = ?")
+            values.append(_clean_agency(role, agency or ""))
+        else:
+            set_clauses.append("agency = COALESCE(NULLIF(agency, ''), ?)")
+            values.append(DEFAULT_AGENCY)
         if role == "observer" and str(password or "").strip():
             set_clauses.insert(4, "password_hash = ?")
             values.insert(4, hash_password(password))
@@ -1304,6 +1327,7 @@ class AttendanceService:
                 name,
                 mobile,
                 role,
+                agency,
                 designation,
                 gender,
                 department,
@@ -3678,12 +3702,18 @@ class AttendanceService:
 
     def export_attendance_workbook(self, month: str) -> bytes:
         output = BytesIO()
+        users = self.list_users()
+        monthly = self.build_monthly_attendance_df(month)
+        vraj_names = users.loc[(users["role"] == "outsource") & (users["agency"] == VRAJ_AGENCY), "name"]
+        # Historical names without a current profile belong to the original agency.
+        is_vraj = monthly["Name"].isin(vraj_names)
         sheets = {
             "Login Register": self.build_raw_attendance_df(month),
-            "Monthly Attendance": self.build_monthly_attendance_df(month),
+            DEFAULT_AGENCY: monthly.loc[~is_vraj],
+            VRAJ_AGENCY: monthly.loc[is_vraj],
             "Daily Summary": self.build_daily_summary_df(month),
             "CL Register": self.list_cl_entries(month=month),
-            "User Master": self.list_users(),
+            "User Master": users,
             "Audit Log": self.get_audit_log(limit=5000),
         }
 
@@ -3730,7 +3760,8 @@ class AttendanceService:
                 f"Month: {_month_label(month)} | Generated: "
                 f"{now_ist().strftime('%d-%m-%Y %H:%M IST')}"
             )
-            if worksheet.title == "Monthly Attendance":
+            if worksheet.title in AGENCIES:
+                worksheet["A1"] = f"Monthly Attendance - {worksheet.title}"
                 subtitle += " | M 07-08, G 09-12, E 13-16, N 19-21, O other, CL casual leave"
             worksheet["A2"] = subtitle
             worksheet["A1"].fill = title_fill
@@ -3764,7 +3795,7 @@ class AttendanceService:
             for index, column_cells in enumerate(worksheet.columns, start=1):
                 values = [str(cell.value or "") for cell in column_cells]
                 width = min(max(max((len(value) for value in values), default=8) + 2, 10), 34)
-                if worksheet.title == "Monthly Attendance" and index > 1:
+                if worksheet.title in AGENCIES and index > 1:
                     header = str(column_cells[2].value or "") if len(column_cells) >= 3 else ""
                     width = (
                         16
@@ -4075,6 +4106,7 @@ class MongoAttendanceService(AttendanceService):
         department: str = "",
         study: str = "",
         created_by: str = "Admin",
+        agency: str = DEFAULT_AGENCY,
     ) -> int:
         role = str(role or "").strip().lower()
         clean_name = _clean_name(name)
@@ -4097,6 +4129,7 @@ class MongoAttendanceService(AttendanceService):
             "normalized_mobile": clean_mobile,
             "password_hash": password_hash,
             "role": role,
+            "agency": _clean_agency(role, agency),
             "designation": _clean_text(designation) or clean_department,
             "gender": _clean_gender(gender),
             "department": clean_department,
@@ -4137,6 +4170,7 @@ class MongoAttendanceService(AttendanceService):
         study: str = "",
         password: str = "",
         actor_name: str = "Admin",
+        agency: str | None = None,
     ) -> None:
         role = str(role or "").strip().lower()
         clean_name = _clean_name(name)
@@ -4163,6 +4197,8 @@ class MongoAttendanceService(AttendanceService):
             "details": str(details or "").strip(),
             "updated_at": _timestamp(),
         }
+        if agency is not None or role == "observer":
+            update_doc["agency"] = _clean_agency(role, agency or "")
         if role == "observer" and str(password or "").strip():
             update_doc["password_hash"] = hash_password(password)
         if role == "outsource":
@@ -4210,7 +4246,7 @@ class MongoAttendanceService(AttendanceService):
         docs = list(self.users.find(query).sort([("role", ASCENDING), ("active", DESCENDING), ("name", ASCENDING)]))
         df = self._docs_to_df(docs)
         columns = [
-            "id", "name", "mobile", "role", "designation", "gender", "department",
+            "id", "name", "mobile", "role", "agency", "designation", "gender", "department",
             "joined_date", "study", "details",
             "active", "has_password", "created_at", "created_by", "updated_at",
         ]
@@ -4218,6 +4254,8 @@ class MongoAttendanceService(AttendanceService):
             return pd.DataFrame(columns=columns)
         df["active"] = df["active"].astype(bool)
         df["has_password"] = df.get("password_hash", pd.Series([None] * len(df))).fillna("").astype(bool)
+        df["agency"] = df.get("agency", pd.Series(index=df.index, dtype=str)).fillna("")
+        df.loc[(df["role"] == "outsource") & (df["agency"] == ""), "agency"] = DEFAULT_AGENCY
         return df.reindex(columns=columns)
 
     def authenticate_user(self, user_id: int, password: str, role: str) -> dict[str, Any] | None:
@@ -6197,6 +6235,7 @@ def _render_admin_users(service: AttendanceService, auth: dict[str, Any]) -> Non
         )
         with st.form("create_attendance_user"):
             name = st.text_input("Name")
+            agency = st.selectbox("Agency", AGENCIES, index=None) if role == "outsource" else ""
             mobile = st.text_input("Mobile number")
             gender = st.selectbox("Gender", options=["", "Female", "Male"])
             department = st.selectbox("Department", options=["", "Notice", "Calling"])
@@ -6215,10 +6254,13 @@ def _render_admin_users(service: AttendanceService, auth: dict[str, Any]) -> Non
             submitted = st.form_submit_button("Create User", type="primary", use_container_width=True)
             if submitted:
                 try:
+                    if role == "outsource" and not agency:
+                        raise ValueError("Select an agency for this outsource user.")
                     service.add_user(
                         name=name,
                         role=role,
                         mobile=mobile,
+                        agency=agency,
                         password=password,
                         designation=department,
                         joined_date=joined_date,
@@ -6244,6 +6286,7 @@ def _render_admin_users(service: AttendanceService, auth: dict[str, Any]) -> Non
                 "id": "User ID",
                 "name": "Name",
                 "mobile": "Mobile",
+                "agency": "Agency",
                 "role": "Role",
                 "designation": "Designation",
                 "gender": "Gender",
@@ -6276,6 +6319,7 @@ def _render_admin_users(service: AttendanceService, auth: dict[str, Any]) -> Non
             "Name",
             "Mobile",
             "Role",
+            "Agency",
             "Gender",
             "Department",
             "Joined Date",
@@ -6352,6 +6396,13 @@ def _render_admin_users(service: AttendanceService, auth: dict[str, Any]) -> Non
                     index=0 if selected_row["role"] == "observer" else 1,
                     format_func=_status_title,
                 )
+                edit_agency = st.selectbox(
+                    "Agency",
+                    AGENCIES,
+                    index=AGENCIES.index(selected_row["agency"]) if selected_row["agency"] in AGENCIES else None,
+                    key=f"edit_agency_{selected_row['id']}",
+                    help="Applies to outsource users for all monthly exports.",
+                )
                 edit_joined_date = st.text_input(
                     "Joining date",
                     value=str(selected_row.get("joined_date") or ""),
@@ -6375,10 +6426,13 @@ def _render_admin_users(service: AttendanceService, auth: dict[str, Any]) -> Non
                 )
                 if update_submitted:
                     try:
+                        if edit_role == "outsource" and not edit_agency:
+                            raise ValueError("Select an agency for this outsource user.")
                         service.update_user_profile(
                             user_id=int(selected_row["id"]),
                             name=edit_name,
                             mobile=edit_mobile,
+                            agency=edit_agency,
                             role=edit_role,
                             designation=edit_department,
                             joined_date=edit_joined_date,
