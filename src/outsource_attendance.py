@@ -45,7 +45,7 @@ ADMIN_SETTINGS_ID = "admin_auth"
 WINDOWS_APP_DATA_DIR = "OutsourceAttendance"
 ATTENDANCE_PERCENT_BASE_DAYS = 26
 DEFAULT_AGENCY = "Real Enterprise"
-VRAJ_AGENCY = "Vraj Enterprise"
+VRAJ_AGENCY = "JD Vajra"
 AGENCIES = (DEFAULT_AGENCY, VRAJ_AGENCY)
 VALID_USER_ROLES = {"observer", "outsource"}
 VALID_DECISIONS = {"accepted", "rejected"}
@@ -159,7 +159,7 @@ def _clean_agency(role: str, agency: str) -> str:
     if role != "outsource":
         return ""
     if agency not in AGENCIES:
-        raise ValueError("Select Real Enterprise or Vraj Enterprise.")
+        raise ValueError("Select Real Enterprise or JD Vajra.")
     return agency
 
 

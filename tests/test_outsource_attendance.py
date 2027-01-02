@@ -558,7 +558,7 @@ def test_export_workbook_contains_attendance_sheets(tmp_path):
     assert workbook.sheetnames == [
         "Login Register",
         "Real Enterprise",
-        "Vraj Enterprise",
+        "JD Vajra",
         "Daily Summary",
         "CL Register",
         "User Master",
@@ -566,7 +566,7 @@ def test_export_workbook_contains_attendance_sheets(tmp_path):
     ]
     assert workbook["Real Enterprise"]["A1"].value == "Monthly Attendance - Real Enterprise"
     assert workbook["Real Enterprise"]["A4"].value == "Neha Vendor"
-    assert workbook["Vraj Enterprise"].max_row == 3
+    assert workbook["JD Vajra"].max_row == 3
 
 
 def test_agency_export_and_profile_changes(tmp_path):
@@ -575,12 +575,12 @@ def test_agency_export_and_profile_changes(tmp_path):
     with service._connect() as conn:
         conn.execute("UPDATE users SET agency = NULL")
     service.initialize()
-    uid = service.add_user("New", "outsource", "9000000002", agency="Vraj Enterprise")
+    uid = service.add_user("New", "outsource", "9000000002", agency="JD Vajra")
     service.update_user_profile(uid, "New", "9000000002", "outsource")
     entry = service.submit_login(uid, "pc", login_at=datetime(2026, 5, 4, 7, 30, tzinfo=IST))
     service.decide_entry(entry, "accepted", "admin", "Admin")
     book = load_workbook(BytesIO(service.export_attendance_workbook("2026-05")))
-    real, vraj = book["Real Enterprise"], book["Vraj Enterprise"]
+    real, vraj = book["Real Enterprise"], book["JD Vajra"]
     assert real.max_row == vraj.max_row == 4
     assert real["A4"].value == "Existing"
     assert vraj["A4"].value == "New"
